@@ -148,7 +148,7 @@ This is implemented in `CallerResponse::from_progress()`.
 
 **Order of decisions in `handle_station_response()`:**
 
-1. **No caller selected** (pileup, nothing matched): all callers send their callsign again
+1. **No caller selected** (pileup, nothing matched): the callers send their callsigns again, each with a freshly varied reaction time. Each one stays quiet with probability `repeat_sit_out_probability` (default 0.12); a caller who stays quiet is still there and comes back through the silence rule below
 2. **`callsign_repeat_request` pending**: Caller repeats their callsign, or may send "R R" for `MayAcknowledge` (F5 with exact match)
 3. **`correction_in_progress = true`**: Caller sends correction (75% once, 25% twice for emphasis); focus returns to the callsign field
 4. **Otherwise**: Uses `CallerResponse::from_progress()` to determine response
@@ -481,6 +481,28 @@ Note: `reaction_delay_ms` (100-800ms) is stored in `StationParams` and applied a
 - `on_qso_complete(id)` - Mark caller as worked
 - `on_tu_complete()` - After a TU: pileup losers call again, new stations may tail-end
 
+- `on_silence(id)` - A waiting caller has heard nothing: call again (uses an attempt) or give up
+- `reaction_delay(usual_ms)` - A caller's reaction time for one call: the usual time plus or minus `reaction_jitter_ms`
+- `silence_wait()` - How long a caller listens to a silent frequency before acting
+- `sits_out_repeat()` - Whether a caller in a pileup stays quiet when asked to repeat
+
+### Repeat Timing
+
+`reaction_delay_ms` in a caller's `StationParams` is their usual reaction time and never changes. Every time they answer a CQ, a TU or a "?", `ContestApp::caller_calls()` sends a copy with `reaction_delay()` applied (usual time ± `reaction_jitter_ms`, default 200 ms, never below 50 ms). A pileup that calls again therefore comes back in a slightly different order each time, with quick operators still usually first.
+
+### Silence
+
+Callers left waiting do not wait for ever. The audio thread reports `StationsQuiet` when the last station still sending finishes; the app also treats the frequency as quiet after `StopAll`. While the state is `StationsCalling` and the user is not transmitting, `check_caller_silence()` runs every frame:
+
+1. When the frequency goes quiet, each waiting caller draws a deadline `silence_wait()` away (1.5-4 s by default).
+2. At a caller's deadline, `on_silence(id)` decides: with attempts left they send their callsign again and use one up; otherwise they leave, and are removed from `active_callers` (and from `current_caller`).
+3. When one caller calls again, the others still waiting bring their deadlines forward to 150-700 ms from then, so the pileup re-forms rather than calling one at a time.
+4. When the last caller leaves, the context is reset and the state returns to `Idle`.
+
+Any transmission by the user, and any state other than `StationsCalling`, clears the deadlines. Typing does not: callers cannot see it. Silence after a station has sent its exchange is not modelled yet; that station still waits indefinitely.
+
+`StationsQuiet` carries the number of stations started so far. The app counts the transmissions it starts and ignores a report with a lower count, which was sent before its latest `StartStation` took effect.
+
 ### Arrivals
 
 Stations find the frequency at random times (a Poisson process) at a rate of `station_probability * max_simultaneous_stations / 6` per second. Arrivals are added whenever a CQ or TU completes, for the time elapsed since the last check (capped at 10 seconds), up to a queue capacity of `ceil(max_simultaneous_stations * 2.5)`. Because the number depends on elapsed time rather than on how often the queue is checked, a quiet band produces unanswered CQs: the state goes back to `Idle` and the user calls again.
@@ -563,7 +585,13 @@ min_patience = 2
 max_patience = 5
 retry_delay_min_ms = 200
 retry_delay_max_ms = 1200
+reaction_jitter_ms = 200            # +/- variation in a caller's reaction time per call
+repeat_sit_out_probability = 0.12   # chance a pileup caller ignores a "?"
+silence_recall_min_ms = 1500        # shortest wait before calling again unprompted
+silence_recall_max_ms = 4000        # longest wait before calling again unprompted
 ```
+
+The last four have no controls in the settings window; edit the settings file to tune them.
 
 ### CallCorrectionSettings
 
@@ -580,7 +608,9 @@ max_correction_attempts = 2
 | Post-CQ delay | 200ms | Before callers start responding (app-level) |
 | Post-user-TX delay | 250ms | Before station responds to user |
 | Caller retry delay | 200-1200ms | Before persistent caller tries again |
-| Caller reaction time | 100-800ms | Per-caller delay applied in audio layer |
+| Caller reaction time | 100-800ms ± 200ms per call | Per-caller delay applied in audio layer |
+| Silence before a caller calls again | 1.5-4s | Waiting callers re-call or leave when the user sends nothing |
+| Jump-in after another caller re-calls | 150-700ms | Other waiting callers follow |
 
 Note: Caller reaction time is now applied directly in the audio stream, creating realistic staggered pileup timing where faster operators respond before slower ones. The total minimum delay after CQ is 300ms (200ms app delay + 100ms minimum reaction time).
 
@@ -600,6 +630,7 @@ Note: Caller reaction time is now applied directly in the audio stream, creating
 |-------|-------------|
 | `UserMessageComplete(id)` | User's transmission finished |
 | `UserSegmentComplete(id, type)` | A segment of user message finished |
+| `StationsQuiet { started }` | The last station still sending has finished; `started` is how many stations had been started by then |
 
 ## Future: 2BSIQ Readiness
 

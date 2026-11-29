@@ -111,6 +111,19 @@ impl QsoContext {
         self.current_caller = Some(caller);
     }
 
+    /// A caller has left the frequency: they are no longer in the pileup,
+    /// nor the one being worked
+    pub fn remove_caller(&mut self, id: crate::messages::StationId) {
+        self.active_callers.retain(|c| c.params.id != id);
+        if self
+            .current_caller
+            .as_ref()
+            .is_some_and(|c| c.params.id == id)
+        {
+            self.current_caller = None;
+        }
+    }
+
     /// Get the current caller (single caller or selected from pileup)
     pub fn get_current_caller(&self) -> Option<&ActiveCaller> {
         self.current_caller.as_ref()

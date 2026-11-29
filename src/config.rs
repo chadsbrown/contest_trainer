@@ -131,6 +131,37 @@ pub struct PileupSettings {
     pub retry_delay_min_ms: u32,
     /// Maximum delay before retry (ms)
     pub retry_delay_max_ms: u32,
+    /// How far a caller's reaction time varies from one call to the next
+    /// (plus or minus, ms), so a pileup never repeats with the same timing
+    #[serde(default = "default_reaction_jitter_ms")]
+    pub reaction_jitter_ms: u32,
+    /// Chance that a caller in a pileup stays quiet when asked to repeat ("?")
+    #[serde(default = "default_repeat_sit_out_probability")]
+    pub repeat_sit_out_probability: f32,
+    /// Shortest time a caller listens to a silent frequency before calling
+    /// again unprompted (ms)
+    #[serde(default = "default_silence_recall_min_ms")]
+    pub silence_recall_min_ms: u32,
+    /// Longest time a caller listens to a silent frequency before calling
+    /// again unprompted (ms)
+    #[serde(default = "default_silence_recall_max_ms")]
+    pub silence_recall_max_ms: u32,
+}
+
+fn default_reaction_jitter_ms() -> u32 {
+    200
+}
+
+fn default_repeat_sit_out_probability() -> f32 {
+    0.12
+}
+
+fn default_silence_recall_min_ms() -> u32 {
+    1500
+}
+
+fn default_silence_recall_max_ms() -> u32 {
+    4000
 }
 
 impl Default for AppSettings {
@@ -248,6 +279,10 @@ impl Default for PileupSettings {
             max_patience: 5,
             retry_delay_min_ms: 200,
             retry_delay_max_ms: 1200,
+            reaction_jitter_ms: default_reaction_jitter_ms(),
+            repeat_sit_out_probability: default_repeat_sit_out_probability(),
+            silence_recall_min_ms: default_silence_recall_min_ms(),
+            silence_recall_max_ms: default_silence_recall_max_ms(),
         }
     }
 }

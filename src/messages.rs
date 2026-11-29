@@ -74,4 +74,9 @@ pub enum AudioEvent {
     /// A segment of the user message finished playing
     /// Emitted for each segment in a segmented message before UserMessageComplete
     UserSegmentComplete(MessageId, MessageSegmentType),
+    /// The last station still sending has finished, so the frequency is
+    /// quiet. `started` is how many stations had been started by then: a
+    /// receiver that has started more since knows the event is out of date.
+    /// Not emitted when stations are stopped rather than finishing.
+    StationsQuiet { started: u64 },
 }

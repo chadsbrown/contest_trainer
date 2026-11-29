@@ -161,7 +161,7 @@ QsoContext
 `callsign_repeat_request` is one-shot: the next station response takes it, whoever gives it
 (the selected caller, or the whole pileup when nobody is selected).
 
-The context is reset when a QSO is logged, when a TU ends with no tail-ender, and on CQ.
+The context is reset when a QSO is logged, when a TU ends with no tail-ender, when every waiting caller has given up on a silent frequency, and on CQ.
 
 ### 4.6 State Transitions
 
@@ -195,6 +195,8 @@ WaitingForTailEnder -[100ms]-> StationsCalling
 | StationTransmitting{SendingExchange} | F8 | UserTransmitting{Agn} (exchange repeat) |
 | UserTransmitting{Exchange/CallsignOnly/ExchangeOnly/Agn} | Message complete | WaitingForStation (250ms) |
 | UserTransmitting{Tu} | Message complete | Try tail-ender -> Idle or WaitingForTailEnder |
+| StationsCalling | Silence: a waiting caller's 1.5-4 s wait ends with attempts left | StationsCalling (that caller sends their callsign again) |
+| StationsCalling | Silence: the last waiting caller runs out of patience | Idle |
 | WaitingForStation | Wait elapsed, CallerResponse::Confused | StationsCalling |
 | WaitingForStation | Wait elapsed, CallerResponse::RequestAgn | StationTransmitting{RequestingAgn} |
 | WaitingForStation | Wait elapsed, CallerResponse::SendExchange | StationTransmitting{SendingExchange} |
@@ -341,6 +343,7 @@ Used to match user input to the most likely caller in the pileup:
 |-------|---------|
 | UserMessageComplete | MessageId |
 | UserSegmentComplete | MessageId, MessageSegmentType |
+| StationsQuiet | started: u64 (stations started so far) |
 
 Events carry the id of the message they belong to. The app ignores events for any message other
 than the one currently on the air, so a stopped or replaced message cannot advance the state. A
@@ -630,6 +633,10 @@ Noise is additive to the mixer's received-audio buffer, ahead of the receiver fi
 | max_patience | u8 | 5 |
 | retry_delay_min_ms | u32 | 200 |
 | retry_delay_max_ms | u32 | 1200 |
+| reaction_jitter_ms | u32 | 200 |
+| repeat_sit_out_probability | f32 | 0.12 |
+| silence_recall_min_ms | u32 | 1500 |
+| silence_recall_max_ms | u32 | 4000 |
 
 #### Call Correction Settings (not exposed in UI)
 
@@ -1312,7 +1319,9 @@ All files: lines starting with `#` or `!` are comments; empty lines skipped; val
 | Post-user-TX delay | 250ms | Before station responds to user |
 | Tail-ender delay | 100ms | Before tail-ender starts calling |
 | Caller retry delay | 200-1200ms | Before persistent caller tries again |
-| Caller reaction time | 100-800ms | How fast a caller responds to CQ |
+| Caller reaction time | 100-800ms ± 200ms per call | How fast a caller responds to a CQ, TU or "?" |
+| Silence before a caller calls again | 1.5-4s | Waiting callers re-call or leave when the user sends nothing |
+| Jump-in after another caller re-calls | 150-700ms | Other waiting callers follow |
 | Arrival window cap | 10s | Longest stretch credited with new arrivals at once |
 | Morse ramp time | 5ms | Raised cosine keying envelope rise/fall |
 

@@ -70,6 +70,9 @@ pub enum CallerState {
     Worked,
 }
 
+/// Nobody answers faster than this, however the jitter falls
+const MIN_REACTION_DELAY_MS: i64 = 50;
+
 /// A caller that persists across CQ cycles
 #[derive(Clone, Debug)]
 pub struct PersistentCaller {
@@ -414,6 +417,64 @@ impl CallerManager {
         self.active_ids.clear();
     }
 
+    /// A caller in the pileup has heard nothing from us for a while. Returns
+    /// true if they call again, which uses up one of their attempts, or false
+    /// if they are out of patience and leave the frequency.
+    pub fn on_silence(&mut self, station_id: StationId) -> bool {
+        let Some(caller) = self
+            .queue
+            .iter_mut()
+            .find(|c| c.params.id == station_id && c.state == CallerState::Calling)
+        else {
+            // Not someone we know to be calling: nobody to call again
+            self.active_ids.retain(|id| *id != station_id);
+            return false;
+        };
+        if caller.has_given_up() {
+            caller.state = CallerState::GaveUp;
+            self.active_ids.retain(|id| *id != station_id);
+            false
+        } else {
+            caller.record_attempt();
+            true
+        }
+    }
+
+    /// How long a caller listens to a silent frequency before acting
+    pub fn silence_wait(&self) -> Duration {
+        let (lo, hi) = ordered(
+            self.pileup_settings.silence_recall_min_ms,
+            self.pileup_settings.silence_recall_max_ms,
+        );
+        Duration::from_millis(rand::rng().random_range(lo..=hi) as u64)
+    }
+
+    /// A caller's reaction time for one particular call: their usual
+    /// reaction time, give or take the configured jitter.
+    pub fn reaction_delay(&self, usual_ms: u32) -> u32 {
+        let jitter = self.pileup_settings.reaction_jitter_ms as i64;
+        let varied = usual_ms as i64 + rand::rng().random_range(-jitter..=jitter);
+        varied.max(MIN_REACTION_DELAY_MS) as u32
+    }
+
+    /// Whether a caller in a pileup stays quiet when asked to repeat
+    pub fn sits_out_repeat(&self) -> bool {
+        rand::rng().random::<f32>() < self.pileup_settings.repeat_sit_out_probability
+    }
+
+    /// Put a caller on frequency, already calling, with the given patience
+    #[cfg(test)]
+    pub fn admit_calling(&mut self, params: StationParams, patience: u8) {
+        self.active_ids.push(params.id);
+        self.queue.push(PersistentCaller {
+            params,
+            patience,
+            attempts: 1,
+            state: CallerState::Calling,
+            ready_at: Instant::now(),
+        });
+    }
+
     /// Called when a QSO is completed with a specific station
     pub fn on_qso_complete(&mut self, station_id: StationId) {
         if let Some(caller) = self.queue.iter_mut().find(|c| c.params.id == station_id) {
@@ -645,6 +706,68 @@ mod tests {
             "the caller who lost the pileup should call again"
         );
         assert!(after_tu.iter().all(|p| p.id != pileup[0].id));
+    }
+
+    #[test]
+    fn silence_uses_up_patience_until_the_caller_leaves() {
+        let contest = crate::contest::cqww::make_contest();
+        let contest_settings = contest.default_settings();
+        let mut manager = eager_manager(1, 100);
+        manager.stations_arrive(LONG_TIME, contest.as_ref(), &contest_settings, None, None);
+        close_the_band(&mut manager);
+
+        let pileup = manager.on_cq_complete(contest.as_ref(), &contest_settings, None, None);
+        let id = pileup[0].id;
+        for caller in &mut manager.queue {
+            if caller.params.id == id {
+                caller.patience = 3;
+            }
+        }
+
+        // Three attempts in all: answering the CQ was the first
+        assert!(manager.on_silence(id));
+        assert!(manager.on_silence(id));
+        assert!(!manager.on_silence(id));
+        // Gone for good: they do not answer the next CQ either
+        assert!(!manager.on_silence(id));
+        let next = manager.on_cq_complete(contest.as_ref(), &contest_settings, None, None);
+        assert!(next.iter().all(|p| p.id != id));
+
+        // Someone who is not calling has no call to repeat
+        assert!(!manager.on_silence(StationId(9999)));
+    }
+
+    #[test]
+    fn repeat_timing_and_silence_wait_stay_within_their_settings() {
+        let manager = eager_manager(1, 10);
+        let pileup = PileupSettings::default();
+        let mut delays = std::collections::HashSet::new();
+        for _ in 0..500 {
+            let delay = manager.reaction_delay(400);
+            assert!(
+                (400 - pileup.reaction_jitter_ms..=400 + pileup.reaction_jitter_ms)
+                    .contains(&delay)
+            );
+            delays.insert(delay);
+            // A quick operator's reaction time cannot go below the floor
+            assert!(manager.reaction_delay(100) >= MIN_REACTION_DELAY_MS as u32);
+
+            let wait = manager.silence_wait().as_millis() as u32;
+            assert!((pileup.silence_recall_min_ms..=pileup.silence_recall_max_ms).contains(&wait));
+        }
+        assert!(delays.len() > 50, "reaction time barely varied");
+    }
+
+    #[test]
+    fn older_settings_files_get_the_new_pileup_defaults() {
+        let pileup: PileupSettings = toml::from_str(
+            "min_patience = 2\nmax_patience = 5\nretry_delay_min_ms = 200\nretry_delay_max_ms = 1200\n",
+        )
+        .unwrap();
+        assert_eq!(pileup.reaction_jitter_ms, 200);
+        assert_eq!(pileup.repeat_sit_out_probability, 0.12);
+        assert_eq!(pileup.silence_recall_min_ms, 1500);
+        assert_eq!(pileup.silence_recall_max_ms, 4000);
     }
 
     #[test]
