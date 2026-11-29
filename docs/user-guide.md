@@ -232,6 +232,8 @@ These settings simulate realistic band noise conditions.
 
 ## Main Window Controls
 
+The function keys shown across the main window (F1, F2, ... Esc) can also be clicked with the mouse; a click does the same as pressing the key.
+
 ### Reset Stats
 Clears all QSO counts, points, and session statistics.
 

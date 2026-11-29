@@ -10,8 +10,8 @@ This document defines the complete specification for the CW Contest Trainer appl
 **Purpose:** A cross-platform Morse code (CW) contest simulator for amateur radio operators. Users practice realistic contest operating by calling CQ, copying callsigns and exchanges from simulated callers, and logging QSOs under realistic audio conditions.
 
 **Window Title:** "CW Contest Trainer"  
-**Initial Window Size:** 640 x 375 pixels  
-**Minimum Window Size:** 400 x 280 pixels
+**Initial Window Size:** 700 x 430 pixels  
+**Minimum Window Size:** 520 x 380 pixels
 
 ---
 
@@ -1158,17 +1158,21 @@ The default contest is the first in the registry (currently `arrldx`), with a fa
 
 ### 13.1 Main Panel Layout (top to bottom)
 
-1. **Contest type display**: Bold "Contest:" label + contest display name.
-2. **Settings notice** (conditional): Yellow text with "Dismiss" button.
-3. **Score bar**: QSOs | Points | Rate (/hr) | Run WPM.
-4. **Separator**
-5. **Status line** (conditional on `show_status_line`): Bold "Status:" + colored status text.
-6. **Input fields grid**: Callsign field (120x24 px, monospace) + exchange fields (width calculated from `font_size * 0.6 * width_chars + 8.0`, height 24px, monospace).
-7. **Separator**
-8. **Function key hints**: F1-CQ, F2-Exchange, F3-TU, F5-His Call, F8-?, F12-Wipe, Enter-Submit, Esc-Stop.
-9. **Last QSO result** (conditional): Callsign + Call OK/X (green/red) + Exch OK/X (green/red) + points. Expected values shown if incorrect.
-10. **Separator**
-11. **Bottom buttons**: Reset Stats | Toggle Static (ON/OFF) | Session Stats.
+1. **Header row**: Contest display name as a heading on the left. On the right (conditional on `show_status_line`), the status as a rounded pill: a dot and the status text in the status colour on a tinted background.
+2. **Settings notice** (conditional): Amber text with "Dismiss" button.
+3. **Score tiles**: Four equal-width cards, each a caption above a large number: QSOs | Points | Rate / hr | Run WPM.
+4. **Entry card**: Callsign field (11 characters wide) + exchange fields, each under a small upper-case caption. Entry text is monospace at `font_size * 1.4`; field width is `entry_size * 0.6 * width_chars + 18.0` and height is `entry_size + 14.0`. The focused field has an accent-coloured outline.
+5. **Last QSO card**: Callsign + tick or cross for Call + tick or cross for Exchange + points on the right. A second line shows the expected call and exchange if either was wrong. Shows "Nothing logged yet" before the first QSO.
+6. **Function keys**: F1-CQ, F2-Exchange, F3-TU, F5-His Call, F8-?, F12-Wipe, Enter-Submit, Esc-Stop, drawn as keycaps. Clicking a key or its label does the same as pressing the key (`ContestApp::perform`). The row wraps if the window is narrow.
+7. **Bottom buttons**: Reset Stats | Toggle Static (ON/OFF) | Session Stats.
+
+### 13.1.1 Theme
+
+Defined in `src/ui/theme.rs` and installed once at startup (`theme::install`). The app is always dark.
+
+- **Fonts** (embedded from `assets/fonts/`, SIL Open Font License): Inter Regular for text, Inter SemiBold for headings and large numbers, JetBrains Mono Medium for callsigns, exchanges and keycaps. egui's built-in fonts remain as fallbacks.
+- **Text sizes** scale from the Font Size setting: Body, Button and Monospace at `font_size`, Small at `0.8x`, Heading at `1.35x`.
+- **Colours**: one accent (blue) for focus and selection, and green / amber / orange / red for good / in progress / needs attention / wrong. Status colours map as Gray to muted text, Yellow to amber, LightBlue to accent, Green to green, Orange to orange.
 
 ### 13.2 Settings Window
 

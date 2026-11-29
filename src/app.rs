@@ -41,6 +41,33 @@ pub struct QsoResult {
     pub points: u32,
 }
 
+/// What the operating keys do
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyAction {
+    Cq,
+    Exchange,
+    Tu,
+    HisCall,
+    Agn,
+    Wipe,
+    Submit,
+    Stop,
+}
+
+impl KeyAction {
+    /// Keys in the order they are checked each frame
+    pub const BINDINGS: [(Key, KeyAction); 8] = [
+        (Key::F1, KeyAction::Cq),
+        (Key::F2, KeyAction::Exchange),
+        (Key::F3, KeyAction::Tu),
+        (Key::F5, KeyAction::HisCall),
+        (Key::F8, KeyAction::Agn),
+        (Key::F12, KeyAction::Wipe),
+        (Key::Enter, KeyAction::Submit),
+        (Key::Escape, KeyAction::Stop),
+    ];
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Score {
     pub qso_count: u32,
@@ -138,7 +165,9 @@ pub struct ContestApp {
 }
 
 impl ContestApp {
-    pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        crate::ui::theme::install(&cc.egui_ctx);
+
         let load_result = AppSettings::load_with_notice();
         let settings = load_result.settings;
 
@@ -1296,12 +1325,13 @@ impl ContestApp {
         self.state = ContestState::StationsCalling;
     }
 
-    fn handle_keyboard(&mut self, ctx: &egui::Context) {
-        ctx.input(|i| {
-            let settings_valid = self.settings_error.is_none();
-            // F1 - Send CQ (always available)
-            if i.key_pressed(Key::F1) {
-                if settings_valid {
+    /// Do what one of the operating keys does. Shared by the keyboard and
+    /// the on-screen keys.
+    pub fn perform(&mut self, action: KeyAction) {
+        match action {
+            // Send CQ (always available)
+            KeyAction::Cq => {
+                if self.settings_error.is_none() {
                     self.stop_all_audio();
                     self.caller_manager.on_cq_restart();
                     self.callsign_input.clear();
@@ -1310,35 +1340,46 @@ impl ContestApp {
                     self.send_cq();
                 }
             }
-
-            // F2 - Send Exchange only (available in any state with active caller)
-            if i.key_pressed(Key::F2) {
-                self.handle_f2_exchange();
-            }
-
-            // F3 - Send TU
-            if i.key_pressed(Key::F3) {
+            // Send exchange only (available in any state with active caller)
+            KeyAction::Exchange => self.handle_f2_exchange(),
+            KeyAction::Tu => {
                 self.send_tu();
                 self.state = ContestState::UserTransmitting {
                     tx_type: UserTxType::Tu,
                 };
             }
-
-            // F5 - Send his call only (available in any state with active caller)
-            if i.key_pressed(Key::F5) {
-                self.handle_f5_his_call();
-            }
-
-            // F8 - Request AGN
-            if i.key_pressed(Key::F8) {
-                self.handle_f8_agn();
-            }
-
-            // F12 - Wipe
-            if i.key_pressed(Key::F12) {
+            // Send his call only (available in any state with active caller)
+            KeyAction::HisCall => self.handle_f5_his_call(),
+            KeyAction::Agn => self.handle_f8_agn(),
+            KeyAction::Wipe => {
                 self.callsign_input.clear();
                 self.clear_exchange_inputs();
                 self.current_field = InputField::Callsign;
+            }
+            // Submit the current field
+            KeyAction::Submit => match self.current_field {
+                InputField::Callsign => {
+                    if self.callsign_input.trim().is_empty() {
+                        // Empty callsign field - act like F1
+                        self.perform(KeyAction::Cq);
+                    } else {
+                        self.handle_callsign_submit();
+                    }
+                }
+                InputField::Exchange(_) => {
+                    self.handle_exchange_submit();
+                }
+            },
+            KeyAction::Stop => self.stop_user_transmission(),
+        }
+    }
+
+    fn handle_keyboard(&mut self, ctx: &egui::Context) {
+        ctx.input(|i| {
+            for (key, action) in KeyAction::BINDINGS {
+                if i.key_pressed(key) {
+                    self.perform(action);
+                }
             }
 
             // Up/Down arrows - WPM adjustment
@@ -1349,33 +1390,6 @@ impl ContestApp {
             if i.key_pressed(Key::ArrowDown) && self.settings.user.wpm > 15 {
                 self.settings.user.wpm -= 1;
                 self.settings_changed = true;
-            }
-
-            // Enter - Submit current field
-            if i.key_pressed(Key::Enter) {
-                match self.current_field {
-                    InputField::Callsign => {
-                        if self.callsign_input.trim().is_empty() {
-                            // Empty callsign field - act like F1
-                            self.stop_all_audio();
-                            self.caller_manager.on_cq_restart();
-                            self.callsign_input.clear();
-                            self.clear_exchange_inputs();
-                            self.current_field = InputField::Callsign;
-                            self.send_cq();
-                        } else {
-                            self.handle_callsign_submit();
-                        }
-                    }
-                    InputField::Exchange(_) => {
-                        self.handle_exchange_submit();
-                    }
-                }
-            }
-
-            // Escape - Stop transmission
-            if i.key_pressed(Key::Escape) {
-                self.stop_user_transmission();
             }
 
             // Space - advance exchange field (contest logger convention)
@@ -1478,11 +1492,7 @@ impl ContestApp {
 impl eframe::App for ContestApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Apply font size
-        ctx.style_mut(|style| {
-            style.text_styles.iter_mut().for_each(|(_, font_id)| {
-                font_id.size = self.settings.user.font_size;
-            });
-        });
+        crate::ui::theme::apply_font_size(ctx, self.settings.user.font_size);
 
         // Process audio engine commands
         if let Some(ref engine) = self.audio_engine {
@@ -1676,6 +1686,60 @@ mod tests {
             cmd_rx,
             event_tx,
         }
+    }
+
+    /// Lay the main window out for one frame, with no window or GPU
+    fn lay_out_main_panel(app: &mut ContestApp, ctx: &egui::Context) {
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            crate::ui::theme::apply_font_size(ctx, app.settings.user.font_size);
+            egui::CentralPanel::default().show(ctx, |ui| {
+                crate::ui::render_main_panel(ui, app);
+            });
+        });
+    }
+
+    #[test]
+    fn main_window_lays_out_in_every_state_and_font_size() {
+        let ctx = egui::Context::default();
+        crate::ui::theme::install(&ctx);
+        // Fonts set at startup take effect from the next frame
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+
+        for font_size in [10.0, 14.0, 24.0] {
+            let mut h = harness();
+            h.app.settings.user.font_size = font_size;
+            lay_out_main_panel(&mut h.app, &ctx);
+
+            h.callers_arrive(vec![caller(1, "N9FB")]);
+            for (callsign_correct, exchange_correct) in [(true, true), (false, false)] {
+                h.app.last_qso_result = Some(QsoResult {
+                    callsign: "N9FB".into(),
+                    expected_call: "N9FB".into(),
+                    expected_exchange: "BOB 12".into(),
+                    callsign_correct,
+                    exchange_correct,
+                    points: u32::from(callsign_correct),
+                });
+                lay_out_main_panel(&mut h.app, &ctx);
+            }
+        }
+    }
+
+    #[test]
+    fn on_screen_cq_key_calls_cq_and_wipe_clears_the_entry() {
+        let mut h = harness();
+        h.app.callsign_input = "N9F".into();
+
+        h.app.perform(KeyAction::Wipe);
+        assert!(h.app.callsign_input.is_empty());
+
+        h.app.perform(KeyAction::Cq);
+        assert_eq!(h.app.state, ContestState::CallingCq);
+
+        // Enter on an empty callsign field is the same as F1
+        let mut h = harness();
+        h.app.perform(KeyAction::Submit);
+        assert_eq!(h.app.state, ContestState::CallingCq);
     }
 
     fn caller(id: u32, callsign: &str) -> ActiveCaller {

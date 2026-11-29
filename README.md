@@ -68,7 +68,7 @@ Pre-built binaries for Windows, macOS (Intel and Apple Silicon), and Linux are a
 
 ## UI Controls
 
-The main window includes several buttons at the bottom:
+The function keys shown in the main window can be clicked as well as pressed. The main window also includes several buttons at the bottom:
 
 - **Reset Stats**: Clear all QSO statistics and start fresh
 - **Toggle Static**: Enable/disable background noise
@@ -251,3 +251,5 @@ I created this for myself (N9UNX), but perhaps you might enjoy using it also.  T
 ## License
 
 MIT License
+
+The bundled fonts in `assets/fonts/` (Inter and JetBrains Mono) are licensed under the SIL Open Font License 1.1; their licence files are alongside them.

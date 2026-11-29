@@ -2,6 +2,7 @@ pub mod export_dialog;
 pub mod main_panel;
 pub mod settings_panel;
 pub mod stats_window;
+pub mod theme;
 
 pub use export_dialog::render_export_dialog;
 pub use main_panel::render_main_panel;
