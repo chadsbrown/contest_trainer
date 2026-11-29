@@ -41,9 +41,13 @@ pub struct AudioSettings {
     pub mute_rx_during_tx: bool,
     #[serde(default)]
     pub mute_sidetone_during_tx: bool,
-    /// Noise filter bandwidth in Hz (simulates receiver CW filter)
+    /// Receiver CW filter bandwidth in Hz. The name predates the filter
+    /// applying to callers and is kept so saved settings still load.
     #[serde(default = "default_noise_bandwidth")]
     pub noise_bandwidth: f32,
+    /// Whether callers pass through the receiver filter (noise always does)
+    #[serde(default = "default_true")]
+    pub filter_callers: bool,
     #[serde(default)]
     pub noise: NoiseSettings,
     #[serde(default)]
@@ -180,6 +184,7 @@ impl Default for AudioSettings {
             mute_rx_during_tx: true,
             mute_sidetone_during_tx: false,
             noise_bandwidth: 350.0,
+            filter_callers: true,
             noise: NoiseSettings::default(),
             qsb: QsbSettings::default(),
         }

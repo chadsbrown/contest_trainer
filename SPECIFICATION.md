@@ -475,19 +475,15 @@ b2 = 0.57000 * b2 + white * 1.0526913
 output = (b0 + b1 + b2 + white * 0.1848) * 0.05
 ```
 
-#### Bandpass Filter (Biquad)
+#### Receiver Filter
 
-Standard Audio EQ Cookbook bandpass (constant 0 dB peak gain):
+The noise generator does not filter its own output. The mixer's receiver filter (`src/audio/filter.rs`) shapes the noise together with the callers; see §6.10.
 
-```
-omega = 2 * PI * center_freq / sample_rate
-Q = center_freq / bandwidth
-alpha = sin(omega) / (2 * Q)
-b0 = alpha, b1 = 0, b2 = -alpha
-a0 = 1 + alpha, a1 = -2*cos(omega), a2 = 1 - alpha
-```
-
-All coefficients normalized by a0. Default: center = 600 Hz, bandwidth = 350-400 Hz.
+- **Type**: Butterworth bandpass, cascaded second-order sections designed by the bilinear transform with prewarped edges; coefficients and state in `f64`.
+- **Edges**: `tone_frequency_hz ± noise_bandwidth / 2`, with the low edge held at 50 Hz and the high edge at `0.45 * sample_rate`. Default 425-775 Hz.
+- **Order**: the lowest order from 10th to 20th that gives at least 20 dB of rejection one bandwidth above the tone frequency (10th at the default).
+- **Gain**: 0 dB in the passband, no ripple, -3 dB at the edges.
+- **Changes**: a new tone frequency or bandwidth crossfades from the old filter to the new one over 50 ms.
 
 #### Static Crashes
 
@@ -529,23 +525,21 @@ floor_mod = 1.0 + qrn_intensity * 0.4 * noise_floor
 
 1. Check and maybe start crash/pop events.
 2. Generate white noise -> pink coloring.
-3. Add crash + pop samples.
-4. Bandpass filter (pink + crash + pop).
-5. Apply noise floor modulation.
-6. Add QRN (unfiltered).
-7. Scale by noise_level.
+3. Add crackle, then apply noise floor modulation to background and crackle.
+4. Add crash + pop samples.
+5. Scale by noise_level.
 
-Noise is additive to the output buffer.
+Noise is additive to the mixer's received-audio buffer, ahead of the receiver filter.
 
 ### 6.10 Mixer
 
 #### Master Mix Pipeline (per buffer fill)
 
-1. Zero-fill buffer.
-2. Determine muting: `mute_rx = mute_rx_during_tx AND user_transmitting`, `mute_sidetone = mute_sidetone_during_tx AND user_transmitting`.
-3. Add noise (skipped if `mute_rx`).
-4. Mix all station signals additively (skipped if `mute_rx`).
-5. Mix user signal additively (skipped if `mute_sidetone`).
+1. Determine muting: `mute_rx = mute_rx_during_tx AND user_transmitting`, `mute_sidetone = mute_sidetone_during_tx AND user_transmitting`.
+2. Render received audio into a scratch buffer: noise, plus all station signals. This happens whether or not RX is muted, so noise, callers and the filter keep running during a transmission.
+3. Apply the receiver filter to the received audio. If `filter_callers` is false, the filter is applied to the noise before the stations are added, so callers are not filtered.
+4. Apply the RX gain: it ramps to 0 over 5 ms when `mute_rx` becomes true and back to 1 over 5 ms afterwards.
+5. Mix user signal additively, unfiltered (skipped if `mute_sidetone`).
 6. Per-sample post-processing:
    - **Master volume**: `sample *= master_volume`
    - **Triangular dither**: `sample += (random(0..1) - 0.5) * 0.001`
@@ -592,7 +586,8 @@ Noise is additive to the output buffer.
 | master_volume | f32 | 0.7 | 0.0-1.0 |
 | mute_rx_during_tx | bool | true | N/A |
 | mute_sidetone_during_tx | bool | false | N/A |
-| noise_bandwidth | f32 | 350.0 | 100.0-1000.0 |
+| noise_bandwidth | f32 | 350.0 | 100.0-1000.0 (labelled "Receiver Bandwidth") |
+| filter_callers | bool | true | N/A |
 
 #### Noise Settings
 
