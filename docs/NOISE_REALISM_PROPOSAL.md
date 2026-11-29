@@ -1,8 +1,8 @@
 # Proposal: Realistic Band Noise and Receiver Audio
 
-- **Status:** Phase 1 (noise-generator fixes) with follow-ups, the listening-clip tool, and Phase 2 (crackle and crash clusters) implemented on `improve-noise-realism`. Phase 2 tuning awaits listening review (§4.6). Phases 3–6 are planned (see §5).
+- **Status:** Phase 1 (noise-generator fixes) with follow-ups, the listening-clip tool, Phase 2 (crackle and crash clusters) and Phase 3 (shared receiver filter) implemented on `improve-noise-realism`. Phase 2 tuning needs a second listen now that the filter is steeper (§4.7). Phases 4–6 are planned (see §5).
 - **Delivery:** all phases land on `improve-noise-realism` and ship as one release. Nothing merges to `master` until the work is complete.
-- **Last updated:** 2026-11-02 (first draft 2026-11-01)
+- **Last updated:** 2026-11-28 (first draft 2026-11-01)
 - **Baseline:** `master` at `b490ffb` (v0.7.0)
 - **Scope:** Phase 1 touched only `src/audio/noise.rs` and `src/audio/mixer.rs`. Later phases also touch `src/config.rs`, `src/ui/settings_panel.rs`, caller generation, and possibly station messages. All receiver processing must use the actual device sample rate.
 
@@ -26,8 +26,8 @@ This is one cohesive body of work. Phases are milestones on a single branch, eac
 | 1-FU | Test robustness, threshold alignment, sample-rate normalization | §4.2 | **Done** (`089fea8`) |
 | — | Listening clips tool | §4.5 | **Done** (`4fe0f6e`) |
 | 2 | QRN character: crackle stream, clustered crashes | F1 (remainder), F8 | **Done** (`cf5a0cf`, `5fa58ab`); tuning awaits listening (D11) |
-| 3 | Shared receiver filter for noise and callers; mixer restructure | F3, F4 | Next; needs D5, D6 |
-| 4 | Calibrate SNR; caller strength in dB | F2 | Planned; needs D2–D4, D8; depends on Phase 3 |
+| 3 | Shared receiver filter for noise and callers; mixer restructure | F3, F4 | **Done** (§4.7); needs a listening pass |
+| 4 | Calibrate SNR; caller strength in dB | F2 | Next; needs D2–D4, D8 |
 | 5 | AGC | F5 | Planned |
 | 6 | Background QRM (optional) | — | Needs D9 (in or out of this release) |
 
@@ -236,29 +236,77 @@ Both sample-rate tests were rechecked by temporarily removing the `fs / 44100` i
 
 **Listening review needed (D11).** Spectrograms and waveforms confirm the texture is impulsive, crashes have sharp onsets and decaying tails, and nothing runs away. Whether it *sounds* right needs ears. The main knobs are `CRACKLE_MAX_RATE`, `CRACKLE_LEVEL_DB`, `CRASH_LEVEL_DB`, `CRASH_IMPULSE_RATE`, `IMPULSE_PARETO_ALPHA` and `IMPULSE_MAGNITUDE_CAP`.
 
+### 4.7 Phase 3: Shared receiver filter (F3, F4)
+
+Implemented 2026-11-28 with D5 and D6 answered as proposed (callers filtered behind a setting, on by default; 20 dB target kept).
+
+**What changed**
+- New `src/audio/filter.rs`: `ReceiverFilter`, a Butterworth bandpass as cascaded second-order sections, coefficients and state in `f64`.
+- `NoiseGenerator` no longer filters. It produces wideband noise and the mixer's filter shapes it, so noise is filtered once.
+- `Mixer` path is now: noise + callers → receiver filter → RX mute gain → + sidetone → master volume → dither → soft clipper. AGC (Phase 5) goes between the filter and the mute gain.
+- New setting `audio.filter_callers` (default `true`, serde default so old files load). When off, callers are added after the filter and only the noise is shaped.
+- UI: "Noise Bandwidth" is relabelled "Receiver Bandwidth", with a "Receiver filter applies to callers" checkbox. The config key stays `noise_bandwidth`.
+
+**Design decisions, including two departures from the plan in §5**
+1. **Edges are centred on the tone in linear Hz** (`tone ± BW/2`), not geometrically as first planned. A receiver's CW filter sits symmetrically around the pitch, and geometric centring put the default −150 Hz caller exactly on the −3 dB edge (450–800 Hz for 600/350). With linear centring the default passband is 425–775 Hz.
+2. **Edge limits instead of constrained controls.** The low edge is held at 50 Hz and the high edge at 0.45 × sample rate. A 400 Hz tone with 1000 Hz bandwidth becomes 50–900 Hz, which is how a wide filter behaves on a real receiver at a low pitch.
+3. **Order is chosen per passband** to meet 20 dB one bandwidth above the tone (always the shallower side): 10th order at the default, up to 14th across the slider range, capped at 20th. No "filter shape" setting was added.
+4. **Passband changes crossfade** over 50 ms between the old and new filter. A change requested mid-fade is applied when the fade ends, so dragging a slider is click-free and the last value wins.
+5. **RX keeps running while muted.** Noise, callers and filter all advance during a transmission; muting is a 5 ms gain ramp after the filter rather than a hard cut. Caller completion and user segment events do not depend on muting.
+6. **Scratch buffer** is reserved once (16,384 samples) and reused; device-sized buffers do not allocate in the callback.
+
+**Measured response** (48 kHz, 600 Hz tone, `report_filter_response`)
+
+| Offset from tone | 350 Hz (default) | 200 Hz | 500 Hz |
+|---|---|---|---|
+| −350 Hz | −48.4 dB | −76.0 dB | −27.4 dB |
+| −250 Hz | −22.8 dB | −51.2 dB | −3.0 dB |
+| −150 Hz | −0.5 dB | −21.5 dB | 0.0 dB |
+| −100 Hz | 0.0 dB | −3.0 dB | 0.0 dB |
+| 0 | 0.0 dB | 0.0 dB | 0.0 dB |
+| +100 Hz | −0.1 dB | −3.0 dB | 0.0 dB |
+| +150 Hz | −1.2 dB | −15.3 dB | −0.1 dB |
+| +250 Hz | −12.4 dB | −34.1 dB | −3.0 dB |
+| +350 Hz | −23.7 dB | −46.4 dB | −10.9 dB |
+
+**Acceptance results**
+
+| Criterion | Result | Test |
+|---|---|---|
+| ≥ 20 dB at ±BW for every slider setting, 44.1/48/96 kHz | Pass; default −23.7 dB at +BW, −48.4 dB at −BW | `rejects_at_least_20_db_one_bandwidth_from_the_tone` |
+| Same, measured through the mixer before clipping | −23.5 dB at +350 Hz, −40.3 dB at −350 Hz (keyed signal, so sidebands limit the low side) | `off_frequency_callers_are_attenuated_by_the_receiver_filter` |
+| Passband: no ripple, edges at −3.01 dB, middle half within 0.5 dB | Pass for every slider setting | `passband_is_flat_and_edges_are_at_minus_3_db` |
+| Loss at the default caller spread edges (±150 Hz) | −0.5 dB at −150 Hz, −1.2 dB at +150 Hz | same mixer test |
+| Stable with real signals at the narrowest passband and 96 kHz | Measured gain within 0.1 dB of design | `measured_tone_gain_matches_the_designed_response` |
+| Filter changes do not click | Peak and sample-to-sample step stay at tone level during a sweep | `passband_change_does_not_click`, `last_requested_passband_wins` |
+| Sidetone level and timing unaffected by the filter | Identical at 100 Hz and 1000 Hz bandwidth; peak 0.8 × master volume; no delay | `sidetone_is_not_filtered` |
+| Segment order and buffer partitioning | Same events at 64/512/1024/4096-sample buffers | `user_events_do_not_depend_on_buffer_size` |
+| Station completion during muted RX | Reported; nothing audible | `callers_keep_sending_and_complete_while_rx_is_muted` |
+| TX/RX transitions | 5 ms ramp out, full level back afterwards | `rx_fades_out_for_tx_and_back_in_afterwards` |
+| Configured passband from startup and after a change | Pass | `noise_follows_the_configured_passband_from_startup_and_after_changes` |
+| No callback allocation for device-sized buffers | Pass | `render_scratch_does_not_grow_for_device_sized_buffers` |
+
+**Side effects on the noise, which change what Phase 2 sounds like**
+
+The old 2nd-order filter had wide skirts, so it let a lot of each impulse through. The new filter does not. At the same settings, through the listening clips (48 kHz, master volume 0.7):
+
+| Clip | RMS before → after | Peak before → after |
+|---|---|---|
+| `01-noise-defaults` | 0.0055 → 0.0048 (−1.2 dB) | 0.173 → 0.062 (−8.9 dB) |
+| `02-noise-background-only` | 0.0044 → 0.0039 (−1.0 dB) | 0.020 → 0.016 |
+| `03-noise-max-effects` | 0.0126 → 0.0104 (−1.7 dB) | 0.469 → 0.137 (−10.7 dB) |
+| `07-pileup-narrow-200hz` | 0.2086 → 0.1454 (−3.1 dB) | 0.917 → 0.807 |
+
+- Background hiss is about 1 dB quieter because the filter's noise bandwidth is narrower.
+- **Ticks, pops and crashes peak about 9–11 dB lower** and ring longer. Crackle kurtosis fell from 14–38 to about 5.5–12 (Gaussian is 3). The static is duller and less "ticky" than the Phase 2 sound reviewed before this change. This is what a steep narrow filter does to impulses, but the Phase 2 constants were tuned through the old filter, so D11 needs a second listen. `CRACKLE_LEVEL_DB`, `CRASH_LEVEL_DB` and the pop amplitude are the knobs.
+- Worst-case noise peak (every slider at maximum, 1000 Hz / 1000 Hz, level 0.5) fell from 2.5–4.5 to about 1.7.
+- In the 200 Hz clip, callers more than about 100 Hz off the tone are now attenuated, which is the intended behaviour.
+
 ## 5. Remaining work (in execution order)
 
 ### Phase 3: Shared receiver filter (F3, F4)
 
-**3a. Filter design.** Move the filter out of `NoiseGenerator` into `Mixer`, and apply it to **noise + callers**, not to the user sidetone.
-- First specify passband loss and ripple, stopband rejection, and transition width. Then choose a true bandpass design implemented as cascaded second-order sections, and validate its response numerically.
-- Independently cascading a 4th-order high-pass at 425 Hz and a 4th-order low-pass at 775 Hz gives only about 7.1 dB of rejection at 950 Hz relative to 600 Hz. It is not equivalent to a Butterworth bandpass transformation.
-- **Order estimate (analytical; confirm numerically when designing):** for 600 Hz / 350 Hz, an 8th-order Butterworth bandpass (4th-order prototype) gives roughly 19 dB of rejection at +BW (950 Hz) but roughly 39 dB at −BW (250 Hz), because the bandpass response is asymmetric on a linear frequency axis. Meeting 20 dB at +BW likely needs a 10th-order Butterworth (≈24 dB) or a Chebyshev/elliptic design (decision D6).
-- Place the band edges so their **geometric** center, √(low × high), equals the tone frequency. Edges at center ± BW/2 put the geometric center at about 574 Hz for 600 Hz / 350 Hz.
-- Define valid cutoffs: `0 < low < high < sample_rate/2`. Current controls allow a 400 Hz center with 1,000 Hz bandwidth, so `f0 - BW/2` would be negative. Constrain the controls or define an explicit mapping.
-- Normalize in-band gain. Define how a settings change preserves filter state or crossfades without clicks.
-- Remove the generator's filter when the shared filter takes over; don't filter noise twice.
-- Watch for `f32` instability at narrow bandwidths. Consider computing coefficients in `f64`, or running filter state in `f64`.
-- Optional "filter shape" setting (soft / normal / sharp) to choose the order.
-
-**3b. Mixer restructure.** Render RX (noise + callers) into a reusable scratch buffer, filter it, then add sidetone, master volume, dither and clipper (AGC slots in after the filter in Phase 5). Allocate scratch storage outside the audio callback, or reuse existing capacity.
-- Define the stage where RX muting is applied, and whether filter, noise and (later) AGC clocks advance while muted. Today noise is not generated while muted, so its state freezes, while callers keep advancing.
-- Preserve caller and user segment completion events independently of audible muting.
-
-**Acceptance criteria:**
-- A caller offset by ±BW from center is attenuated by at least 20 dB (or the threshold chosen in D6) relative to an on-frequency caller, for valid positive audio frequencies. Passband ripple/loss is within the chosen spec. Measure before dither and clipping.
-- Callers at the default spread edges are measured and reported. Offsets are drawn from `-frequency_spread_hz/2 .. frequency_spread_hz/2`, so the default 300 Hz spread means ±150 Hz, not ±300 Hz. Measure this loss before adjusting difficulty defaults.
-- Explicit tests for sidetone level and timing, segment completion order, station completion during muted RX, TX/RX transitions, buffer partitioning, and filter changes. The baseline has Morse tests but no segment-completion tests to rely on.
+Done; see §4.7 for the design as built, the measurements and where it departs from the original plan.
 
 ### Phase 4: Calibrate signal-to-noise ratio (F2)
 
@@ -318,10 +366,11 @@ Settings whose meaning changes across the effort:
 |---|---|---|
 | `qrn_intensity` | Phase 1, Phase 2 (both done) | Crackle impulse rate (up to 150/s, 0 dB vs background at 1.0) plus slow level drift (±6 dB at 1.0) |
 | `crash_intensity` | Phase 2 (done) | Clustered impulses instead of one noise burst; loudest crash peaks +20 dB vs background at 1.0 (was about +9 dB) |
-| `noise_bandwidth` | Phase 3 | Now filters callers too, possibly with a different filter shape |
+| `noise_bandwidth` | Phase 3 (done) | Receiver bandwidth: a steep Butterworth bandpass that filters callers too (unless `filter_callers` is off) |
 | `noise_level` | Phase 4 | Becomes a dB value relative to the reference |
 | `amplitude_min` / `amplitude_max` | Phase 4 | Replaced by `snr_min_db` / `snr_max_db` |
-| new: `agc`, filter shape, (`qrm`) | Phases 3, 5, (6) | Added with serde defaults |
+| new: `filter_callers` | Phase 3 (done) | Added with a serde default of `true` |
+| new: `agc`, (`qrm`) | Phases 5, (6) | Added with serde defaults |
 
 - Old settings files must still load. Serde defaults alone can't decide whether legacy values need conversion, so use a single config version bump (or field-presence detection) and apply the D4/D8 policy once. Specify precedence if both amplitude and SNR settings exist, never overwrite an intentional new value, and keep the original file recoverable.
 - One set of release notes describes the final result: the changed noise sound, filtered callers, SNR-based strength, AGC, and how to restore an "easy" setup. Difficulty will change noticeably.
@@ -333,10 +382,8 @@ Grouped by what they block. A proposed default is given for each open decision; 
 **Resolved**
 - **D1. Release scope.** *Decided 2026-11-02:* all phases stay on `improve-noise-realism` and ship together as one release; nothing merges until complete.
 - **D7. AGC packaging.** *Resolved by D1:* AGC is its own milestone (one or more commits) on the same branch, after the receiver filter.
-
-**Blocks Phase 3**
-- **D5. Filtering callers.** Always on, or behind a setting at first since it changes difficulty? *Proposed: behind a setting, default on.*
-- **D6. Filter spec.** Keep "≥20 dB at ±BW" (likely 10th-order Butterworth, or Chebyshev), or loosen it? *Proposed: keep 20 dB; choose order numerically.*
+- **D5. Filtering callers.** *Decided 2026-11-28:* behind a setting (`filter_callers`), on by default.
+- **D6. Filter spec.** *Decided 2026-11-28:* keep ≥ 20 dB at ±BW; Butterworth, order chosen numerically per passband (§4.7).
 
 **Blocks Phase 4**
 - **D2. Reference bandwidth.** Define SNR in a 500 Hz receiver response, and turn `noise_level` into a dB slider? *Proposed: yes to both.*
@@ -347,7 +394,7 @@ Grouped by what they block. A proposed default is given for each open decision; 
 **Cross-cutting**
 - **D9. QRM (Phase 6).** Part of this release, or a separate effort after it merges? Including it delays the release; leaving it out means the "realistic band" release still has no off-frequency signals. *Proposed: separate effort after this branch merges, unless listening reviews say the band sounds empty without it.*
 - **D10. Reference recordings.** Do we have, or can we get, licensed off-air contest recordings as a listening benchmark?
-- **D11. Phase 2 tuning.** After listening to the §4.5 clips: are crackle density and loudness, crash loudness and texture, and the size of the largest ticks right? Adjust the named constants listed in §4.6. *Proposed: keep current values unless they sound wrong; revisit loudness after Phase 4 calibration and Phase 5 AGC.*
+- **D11. Phase 2 tuning.** After listening to the §4.5 clips: are crackle density and loudness, crash loudness and texture, and the size of the largest ticks right? Adjust the named constants listed in §4.6. *Proposed: keep current values unless they sound wrong; revisit loudness after Phase 4 calibration and Phase 5 AGC.* First impression on 2026-11-28, through the old filter, was that it sounds better. Phase 3 then lowered impulse peaks by about 9–11 dB (§4.7), so this needs a second listen.
 
 ## 9. Appendix: measurements
 

@@ -4,79 +4,6 @@ use rand::SeedableRng;
 
 use crate::config::NoiseSettings;
 
-/// 2nd-order biquad bandpass filter for realistic receiver noise shaping
-struct BiquadFilter {
-    // Coefficients (a0 normalized to 1.0)
-    b0: f32,
-    b1: f32,
-    b2: f32,
-    a1: f32,
-    a2: f32,
-    // State (previous samples)
-    x1: f32,
-    x2: f32,
-    y1: f32,
-    y2: f32,
-    // Parameters for recalculation
-    sample_rate: u32,
-}
-
-impl BiquadFilter {
-    fn new(sample_rate: u32, center_freq: f32, bandwidth: f32) -> Self {
-        let mut filter = Self {
-            b0: 0.0,
-            b1: 0.0,
-            b2: 0.0,
-            a1: 0.0,
-            a2: 0.0,
-            x1: 0.0,
-            x2: 0.0,
-            y1: 0.0,
-            y2: 0.0,
-            sample_rate,
-        };
-        filter.update_params(center_freq, bandwidth);
-        filter
-    }
-
-    fn update_params(&mut self, center_freq: f32, bandwidth: f32) {
-        let omega = 2.0 * std::f32::consts::PI * center_freq / self.sample_rate as f32;
-        let sin_omega = omega.sin();
-        let cos_omega = omega.cos();
-        let q = center_freq / bandwidth;
-        let alpha = sin_omega / (2.0 * q);
-
-        // Bandpass filter coefficients (constant 0dB peak gain)
-        let b0 = alpha;
-        let b1 = 0.0;
-        let b2 = -alpha;
-        let a0 = 1.0 + alpha;
-        let a1 = -2.0 * cos_omega;
-        let a2 = 1.0 - alpha;
-
-        // Normalize by a0
-        self.b0 = b0 / a0;
-        self.b1 = b1 / a0;
-        self.b2 = b2 / a0;
-        self.a1 = a1 / a0;
-        self.a2 = a2 / a0;
-    }
-
-    fn process(&mut self, input: f32) -> f32 {
-        let output = self.b0 * input + self.b1 * self.x1 + self.b2 * self.x2
-            - self.a1 * self.y1
-            - self.a2 * self.y2;
-
-        // Shift state
-        self.x2 = self.x1;
-        self.x1 = input;
-        self.y2 = self.y1;
-        self.y1 = output;
-
-        output
-    }
-}
-
 /// Output sample rate at which noise levels were tuned. White excitation is
 /// scaled relative to this rate so noise power per Hz, and therefore the level
 /// heard through the receiver filter, does not depend on the device rate.
@@ -125,8 +52,8 @@ impl PinkNoise {
 // Impulsive static (crackle and crashes)
 //
 // Impulsive sources are single-sample impulses with random polarity and
-// Pareto-distributed (heavy-tailed) magnitudes, injected before the receiver
-// filter, which turns each one into a short ringing tick. Each impulse is
+// Pareto-distributed (heavy-tailed) magnitudes. The mixer's receiver filter
+// turns each one into a short ringing tick. Each impulse is
 // scaled by fs / REFERENCE_SAMPLE_RATE so its continuous-time area, and hence
 // its filtered waveform, is independent of the device sample rate.
 //
@@ -188,8 +115,6 @@ pub struct NoiseGenerator {
     /// Minimum crackle impulse magnitude (see CRACKLE_LEVEL_DB)
     crackle_scale: f32,
 
-    // Bandpass filter for realistic receiver noise
-    filter: BiquadFilter,
     // Pink noise state for more realistic HF noise coloration
     pink: PinkNoise,
 
@@ -215,23 +140,16 @@ pub struct NoiseGenerator {
 }
 
 impl NoiseGenerator {
-    pub fn new(sample_rate: u32, center_freq: f32, bandwidth: f32) -> Self {
-        Self::with_rng(sample_rate, center_freq, bandwidth, SmallRng::from_os_rng())
+    pub fn new(sample_rate: u32) -> Self {
+        Self::with_rng(sample_rate, SmallRng::from_os_rng())
     }
 
     #[cfg(test)]
-    pub fn with_seed(sample_rate: u32, center_freq: f32, bandwidth: f32, seed: u64) -> Self {
-        Self::with_rng(
-            sample_rate,
-            center_freq,
-            bandwidth,
-            SmallRng::seed_from_u64(seed),
-        )
+    pub fn with_seed(sample_rate: u32, seed: u64) -> Self {
+        Self::with_rng(sample_rate, SmallRng::seed_from_u64(seed))
     }
 
-    fn with_rng(sample_rate: u32, center_freq: f32, bandwidth: f32, rng: SmallRng) -> Self {
-        let filter = BiquadFilter::new(sample_rate, center_freq, bandwidth);
-
+    fn with_rng(sample_rate: u32, rng: SmallRng) -> Self {
         // Low cutoff (~0.3 Hz) for slow noise-floor variation
         let cutoff_hz = 0.3_f32;
         let noise_floor_alpha =
@@ -243,7 +161,6 @@ impl NoiseGenerator {
             excitation_scale: (sample_rate as f32 / REFERENCE_SAMPLE_RATE).sqrt(),
             impulse_scale: sample_rate as f32 / REFERENCE_SAMPLE_RATE,
             crackle_scale: impulse_scale(CRACKLE_LEVEL_DB, CRACKLE_MAX_RATE),
-            filter,
             pink: PinkNoise::new(sample_rate),
             crash_remaining_samples: 0,
             crash_elapsed_samples: 0,
@@ -260,11 +177,6 @@ impl NoiseGenerator {
             noise_floor_target: 0.0,
             noise_floor_target_remaining: 0,
         }
-    }
-
-    /// Update filter parameters when tone frequency or bandwidth changes
-    pub fn update_filter(&mut self, center_freq: f32, bandwidth: f32) {
-        self.filter.update_params(center_freq, bandwidth);
     }
 
     /// Check if we should start a new crash
@@ -373,7 +285,8 @@ impl NoiseGenerator {
         10.0_f32.powf(self.noise_floor * qrn_intensity * 6.0 / 20.0)
     }
 
-    /// Generate a single noise sample with all effects
+    /// Generate a single sample of noise as it arrives at the receiver, with
+    /// all effects. It is wideband: the mixer's receiver filter shapes it.
     pub fn next_sample(&mut self, level: f32, settings: &NoiseSettings) -> f32 {
         // Check for new events
         self.maybe_start_crash(settings.crash_rate, settings.crash_intensity);
@@ -386,14 +299,12 @@ impl NoiseGenerator {
         let floor_gain = self.noise_floor_gain(settings.qrn_intensity);
         let crackle = self.crackle_sample(settings.qrn_intensity);
 
-        // Every noise source passes through the receiver bandpass. Slow level
-        // drift is a gain on the atmospheric noise (background and crackle
-        // share the same propagation), rather than an added sub-audio tone.
+        // Slow level drift is a gain on the atmospheric noise (background and
+        // crackle share the same propagation), rather than an added sub-audio
+        // tone.
         let crash = self.crash_sample();
         let pop = self.pop_sample();
-        self.filter
-            .process((pink + crackle) * floor_gain + crash + pop)
-            * level
+        ((pink + crackle) * floor_gain + crash + pop) * level
     }
 
     /// Fill a buffer with noise samples (additive)
@@ -407,6 +318,12 @@ impl NoiseGenerator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::filter::ReceiverFilter;
+
+    /// The receiver filter at the default tone and bandwidth.
+    fn default_filter(sample_rate: u32) -> ReceiverFilter {
+        ReceiverFilter::new(sample_rate, 600.0, 350.0)
+    }
 
     fn settings(qrn_intensity: f32) -> NoiseSettings {
         NoiseSettings {
@@ -419,12 +336,14 @@ mod tests {
     }
 
     fn render(sample_rate: u32, seconds: usize, settings: &NoiseSettings) -> Vec<f32> {
-        let mut generator = NoiseGenerator::with_seed(sample_rate, 600.0, 350.0, 42);
+        let mut generator = NoiseGenerator::with_seed(sample_rate, 42);
+        let mut filter = default_filter(sample_rate);
         for _ in 0..sample_rate {
-            generator.next_sample(0.25, settings);
+            filter.process(generator.next_sample(0.25, settings));
         }
         let mut samples = vec![0.0; sample_rate as usize * seconds];
         generator.fill_buffer(&mut samples, 0.25, settings);
+        filter.process_buffer(&mut samples);
         samples
     }
 
@@ -484,16 +403,11 @@ mod tests {
                 "wideband hiss at {sample_rate} Hz: {high:.1} dB"
             );
 
-            // The 2nd-order filter's own skirt puts 20 Hz only ~20 dB below
-            // center, so compare against plain background noise through the
-            // same filter: effects must not add low-frequency energy beyond it.
-            let reference = render(sample_rate, 10, &settings(0.0));
-            let reference_low = db(spectral_power(&reference, sample_rate, 20.0)
-                / spectral_power(&reference, sample_rate, 600.0));
+            // Nothing sub-audio survives the receiver filter.
             let low = db(spectral_power(&samples, sample_rate, 20.0) / center);
             assert!(
-                low < reference_low + 3.0,
-                "sub-audio leakage at {sample_rate} Hz: {low:.1} dB vs background {reference_low:.1} dB"
+                low < -40.0,
+                "sub-audio leakage at {sample_rate} Hz: {low:.1} dB"
             );
 
             let mean = samples.iter().map(|&x| x as f64).sum::<f64>() / samples.len() as f64;
@@ -574,23 +488,25 @@ mod tests {
         // itself does not depend on the rate.
         let (rate, level_db) = (2000.0, 6.0);
         for sample_rate in [44100, 48000, 96000] {
-            let mut generator = NoiseGenerator::with_seed(sample_rate, 600.0, 350.0, 5);
+            let mut generator = NoiseGenerator::with_seed(sample_rate, 5);
+            let mut filter = default_filter(sample_rate);
             let scale = impulse_scale(level_db, rate);
             let samples = sample_rate as usize * 10;
             let impulses: f64 = (0..samples)
                 .map(|_| {
                     let impulse = generator.impulse(rate, scale);
-                    (generator.filter.process(impulse) as f64).powi(2)
+                    (filter.process(impulse) as f64).powi(2)
                 })
                 .sum();
 
-            let mut white = NoiseGenerator::with_seed(sample_rate, 600.0, 350.0, 6);
+            let mut white = NoiseGenerator::with_seed(sample_rate, 6);
+            let mut white_filter = default_filter(sample_rate);
             let variance = BACKGROUND_WHITE_VARIANCE * 10.0_f32.powf(level_db / 10.0);
             let amplitude = (3.0 * variance).sqrt() * white.excitation_scale;
             let reference: f64 = (0..samples)
                 .map(|_| {
                     let sample = white.rng.random_range(-1.0..1.0) * amplitude;
-                    (white.filter.process(sample) as f64).powi(2)
+                    (white_filter.process(sample) as f64).powi(2)
                 })
                 .sum();
 
@@ -625,14 +541,18 @@ mod tests {
                 "kurtosis at {sample_rate} Hz: qrn 0 {calm:.2}, 0.3 {default:.2}, 1.0 {heavy:.2}"
             );
             assert!((calm - 3.0).abs() < 0.2, "background should be Gaussian");
-            assert!(default > 6.0 && heavy > 6.0, "crackle should be impulsive");
+            // The steep receiver filter stretches each tick into a longer
+            // ring than the old 2nd-order filter did (kurtosis was 14-38), so
+            // the margin over Gaussian noise is smaller but still clear.
+            assert!(default > 4.5 && heavy > 4.5, "crackle should be impulsive");
         }
     }
 
     #[test]
     fn crashes_attack_quickly_then_decay() {
         let sample_rate = 48000;
-        let mut generator = NoiseGenerator::with_seed(sample_rate, 600.0, 350.0, 3);
+        let mut generator = NoiseGenerator::with_seed(sample_rate, 3);
+        let mut filter = default_filter(sample_rate);
         let (mut early, mut late) = (0.0_f64, 0.0_f64);
         for _ in 0..20 {
             // A rate equal to the sample rate starts a crash immediately.
@@ -642,7 +562,7 @@ mod tests {
             let quarter = duration / 4;
             for i in 0..duration {
                 let excitation = generator.crash_sample();
-                let power = (generator.filter.process(excitation) as f64).powi(2);
+                let power = (filter.process(excitation) as f64).powi(2);
                 if i < quarter {
                     early += power;
                 } else if i >= duration - quarter {
@@ -672,11 +592,12 @@ mod tests {
             pop_intensity: 1.0,
             qrn_intensity: 1.0,
         };
-        let mut generator = NoiseGenerator::with_seed(48000, 1000.0, 1000.0, 1);
+        let mut generator = NoiseGenerator::with_seed(48000, 1);
         let mut samples = vec![0.0; 48000 * 60];
         generator.fill_buffer(&mut samples, 0.5, &settings);
+        ReceiverFilter::new(48000, 1000.0, 1000.0).process_buffer(&mut samples);
         let peak = samples.iter().fold(0.0_f32, |peak, &x| peak.max(x.abs()));
-        println!("worst-case generator peak: {peak:.2}");
+        println!("worst-case filtered noise peak: {peak:.2}");
         assert!(peak.is_finite() && peak < 8.0, "peak {peak}");
     }
 
@@ -709,8 +630,8 @@ mod tests {
     #[test]
     fn seeded_noise_is_independent_of_buffer_boundaries() {
         let settings = NoiseSettings::default();
-        let mut whole = NoiseGenerator::with_seed(48000, 800.0, 250.0, 17);
-        let mut chunked = NoiseGenerator::with_seed(48000, 800.0, 250.0, 17);
+        let mut whole = NoiseGenerator::with_seed(48000, 17);
+        let mut chunked = NoiseGenerator::with_seed(48000, 17);
         let mut expected = vec![0.0; 48000];
         let mut actual = expected.clone();
         whole.fill_buffer(&mut expected, 0.25, &settings);
@@ -724,7 +645,8 @@ mod tests {
     fn pops_decay_immediately_with_comparable_energy_across_sample_rates() {
         let mut energies = Vec::new();
         for sample_rate in [44100, 48000] {
-            let mut generator = NoiseGenerator::with_seed(sample_rate, 600.0, 350.0, 9);
+            let mut generator = NoiseGenerator::with_seed(sample_rate, 9);
+            let mut filter = default_filter(sample_rate);
             // Force an event through the actual event setup rather than manually
             // supplying a decay coefficient in the test.
             generator.maybe_start_pop(sample_rate as f32, 1.0);
@@ -735,11 +657,11 @@ mod tests {
             assert!(second.abs() < first.abs());
             let mut energy = 0.0_f64;
             for sample in [first, second] {
-                energy += (generator.filter.process(sample) as f64).powi(2);
+                energy += (filter.process(sample) as f64).powi(2);
             }
             for _ in 0..sample_rate / 50 {
                 let sample = generator.pop_sample();
-                let filtered = generator.filter.process(sample);
+                let filtered = filter.process(sample);
                 energy += (filtered as f64).powi(2);
             }
             assert_eq!(generator.pop_sample(), 0.0);
@@ -747,32 +669,6 @@ mod tests {
         }
         let ratio = energies[0] / energies[1];
         assert!((0.9..1.1).contains(&ratio), "pop energy ratio: {ratio}");
-    }
-
-    #[test]
-    fn noise_filter_uses_configured_passband_at_startup() {
-        for sample_rate in [44100, 48000] {
-            let settings = crate::config::AudioSettings {
-                sample_rate,
-                tone_frequency_hz: 1000.0,
-                noise_bandwidth: 100.0,
-                ..crate::config::AudioSettings::default()
-            };
-            let mut mixer = crate::audio::mixer::Mixer::new(sample_rate, settings);
-            mixer.noise.rng = SmallRng::seed_from_u64(42);
-            let quiet = crate::config::NoiseSettings {
-                crash_rate: 0.0,
-                crash_intensity: 0.0,
-                pop_rate: 0.0,
-                pop_intensity: 0.0,
-                qrn_intensity: 0.0,
-            };
-            let mut samples = vec![0.0; sample_rate as usize * 4];
-            mixer.noise.fill_buffer(&mut samples, 0.25, &quiet);
-            let center = spectral_power(&samples, sample_rate, 1000.0);
-            let old_center = spectral_power(&samples, sample_rate, 600.0);
-            assert!(center > old_center * 10.0);
-        }
     }
 
     #[test]
@@ -795,7 +691,9 @@ mod tests {
         ];
         for sample_rate in [44100, 48000] {
             println!("\n{sample_rate} Hz; seed=42; center=600 Hz; bandwidth=350 Hz; level=0.25");
-            println!("20 seconds after 1 second warm-up; generator output before mixer processing");
+            println!(
+                "20 seconds after 1 second warm-up; generator output through the receiver filter"
+            );
             for (name, settings) in &cases {
                 let samples = render(sample_rate, 20, settings);
                 let rms = (samples.iter().map(|&x| (x as f64).powi(2)).sum::<f64>()

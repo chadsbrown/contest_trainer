@@ -168,14 +168,8 @@ fn scenarios() -> Vec<Scenario> {
 }
 
 fn render(scenario: &Scenario) -> Vec<f32> {
-    let settings = scenario.settings.clone();
-    let mut mixer = Mixer::new(SAMPLE_RATE, settings.clone());
-    mixer.noise = NoiseGenerator::with_seed(
-        SAMPLE_RATE,
-        settings.tone_frequency_hz,
-        settings.noise_bandwidth,
-        SEED,
-    );
+    let mut mixer = Mixer::new(SAMPLE_RATE, scenario.settings.clone());
+    mixer.noise = NoiseGenerator::with_seed(SAMPLE_RATE, SEED);
 
     let total = (SECONDS * SAMPLE_RATE as f32) as usize;
     let mut output = vec![0.0; total];

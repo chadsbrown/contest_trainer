@@ -175,10 +175,17 @@ These fields are defined by the selected contest and can vary by contest type.
 - **Default**: `0.15`
 - **Values**: 0.0-0.5
 
-### Noise Bandwidth (Hz)
-- **Purpose**: Simulates receiver CW filter bandwidth. Narrower values create more focused, resonant noise (like a tight CW filter); wider values create fuller, more broadband noise.
-- **Default**: `400` Hz
+### Receiver Bandwidth (Hz)
+- **Purpose**: Width of the receiver's CW filter, centered on the tone frequency. Narrower values give more focused, resonant noise and cut callers that are off your frequency; wider values let more of both through. Your own sidetone is not filtered.
+- **Default**: `350` Hz
 - **Values**: 100-1000 Hz
+
+### Receiver Filter Applies to Callers
+- **Purpose**: When enabled, callers pass through the receiver filter, so a caller near the edge of the passband is weaker and one outside it is mostly gone. When disabled, the filter shapes only the noise and every caller is heard at full strength wherever it is.
+- **Default**: `true` (enabled)
+- **Values**: true/false
+
+With the defaults (350 Hz bandwidth, 300 Hz caller spread) every caller is inside the passband. If you narrow the bandwidth below the Filter Width set under Simulation Settings, the callers furthest from your frequency become hard or impossible to hear.
 
 ### Master Volume
 - **Purpose**: Overall audio volume

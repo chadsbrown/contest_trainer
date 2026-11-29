@@ -1,3 +1,4 @@
+use super::filter::ReceiverFilter;
 use super::morse::{text_to_morse, MorseElement, MorseTimer, ToneGenerator};
 use super::noise::NoiseGenerator;
 use crate::config::{AudioSettings, QsbSettings};
@@ -318,12 +319,28 @@ impl SegmentedUserStation {
     }
 }
 
-/// Mixes multiple audio sources together
+/// Time for received audio to fade out or in when RX muting changes.
+const RX_MUTE_RAMP_SECONDS: f32 = 0.005;
+/// Scratch capacity reserved up front, so typical device buffers never
+/// allocate in the audio callback.
+const RX_SCRATCH_CAPACITY: usize = 16_384;
+
+/// Mixes multiple audio sources together.
+///
+/// Signal path: band noise and callers are summed into the received (RX)
+/// signal and passed through the receiver filter; RX muting is a gain applied
+/// after the filter; the user's sidetone is added unfiltered; then master
+/// volume, dither and the soft clipper.
 pub struct Mixer {
     pub stations: Vec<ActiveStation>,
     pub segmented_user_station: Option<SegmentedUserStation>,
     pub noise: NoiseGenerator,
+    pub filter: ReceiverFilter,
     pub settings: AudioSettings,
+    /// Received audio for the buffer being rendered
+    rx: Vec<f32>,
+    /// Current RX gain: 1.0 normally, ramping to 0.0 while RX is muted
+    rx_gain: f32,
 }
 
 impl Mixer {
@@ -331,12 +348,19 @@ impl Mixer {
         Self {
             stations: Vec::new(),
             segmented_user_station: None,
-            noise: NoiseGenerator::new(
+            noise: NoiseGenerator::new(sample_rate),
+            filter: ReceiverFilter::new(
                 sample_rate,
                 settings.tone_frequency_hz,
                 settings.noise_bandwidth,
             ),
-            settings,
+            // The sample rate is fixed by the output device, not by the config.
+            settings: AudioSettings {
+                sample_rate,
+                ..settings
+            },
+            rx: Vec::with_capacity(RX_SCRATCH_CAPACITY),
+            rx_gain: 1.0,
         }
     }
 
@@ -374,9 +398,9 @@ impl Mixer {
         for station in &mut self.stations {
             station.qsb.update_settings(&settings.qsb);
         }
-        // Update noise filter to match tone frequency and bandwidth
-        self.noise
-            .update_filter(settings.tone_frequency_hz, settings.noise_bandwidth);
+        // Retune the receiver filter to the tone frequency and bandwidth
+        self.filter
+            .set_passband(settings.tone_frequency_hz, settings.noise_bandwidth);
         // The sample rate is fixed by the output device, not by the saved config.
         let sample_rate = self.settings.sample_rate;
         self.settings = settings;
@@ -408,28 +432,29 @@ impl Mixer {
         let mut user_completed = None;
         let mut completed_segments = Vec::new();
 
-        // Clear buffer
-        for sample in buffer.iter_mut() {
-            *sample = 0.0;
-        }
-
         let user_tx_active = self.segmented_user_station.is_some();
         let mute_rx = self.settings.mute_rx_during_tx && user_tx_active;
         let mute_sidetone = self.settings.mute_sidetone_during_tx && user_tx_active;
 
-        // Add noise (optionally muted while user is transmitting)
-        if !mute_rx {
-            self.noise
-                .fill_buffer(buffer, self.settings.noise_level, &self.settings.noise);
-        }
+        // Received audio is rendered whether or not RX is muted, so the band
+        // noise, the callers and the filter all keep running through a
+        // transmission and nothing restarts when it ends.
+        let mut rx = std::mem::take(&mut self.rx);
+        rx.clear();
+        rx.resize(buffer.len(), 0.0);
 
-        // Mix each calling station
+        self.noise
+            .fill_buffer(&mut rx, self.settings.noise_level, &self.settings.noise);
+
+        // Callers join the noise ahead of the receiver filter, or after it
+        // when the filter is set to shape the noise only.
+        if !self.settings.filter_callers {
+            self.filter.process_buffer(&mut rx);
+        }
         for station in &mut self.stations {
-            for sample in buffer.iter_mut() {
+            for sample in rx.iter_mut() {
                 if let Some(station_sample) = station.next_sample() {
-                    if !mute_rx {
-                        *sample += station_sample;
-                    }
+                    *sample += station_sample;
                 } else {
                     break;
                 }
@@ -438,9 +463,24 @@ impl Mixer {
                 completed_stations.push(station.id);
             }
         }
-
-        // Remove completed stations
         self.stations.retain(|s| !s.is_completed());
+        if self.settings.filter_callers {
+            self.filter.process_buffer(&mut rx);
+        }
+
+        // RX muting: a short ramp rather than a hard cut, applied after the
+        // filter so the filter never sees the discontinuity.
+        let target_gain = if mute_rx { 0.0 } else { 1.0 };
+        let gain_step = 1.0 / (RX_MUTE_RAMP_SECONDS * self.settings.sample_rate as f32).max(1.0);
+        for (out, &received) in buffer.iter_mut().zip(rx.iter()) {
+            if self.rx_gain < target_gain {
+                self.rx_gain = (self.rx_gain + gain_step).min(target_gain);
+            } else if self.rx_gain > target_gain {
+                self.rx_gain = (self.rx_gain - gain_step).max(target_gain);
+            }
+            *out = received * self.rx_gain;
+        }
+        self.rx = rx;
 
         // Mix segmented user station if active
         if let Some(ref mut user) = self.segmented_user_station {
@@ -487,6 +527,62 @@ impl Mixer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::NoiseSettings;
+    use crate::contest::Exchange;
+
+    const SAMPLE_RATE: u32 = 48_000;
+
+    /// Default settings with the band noise switched off.
+    fn silent_band() -> AudioSettings {
+        AudioSettings {
+            sample_rate: SAMPLE_RATE,
+            noise_level: 0.0,
+            ..AudioSettings::default()
+        }
+    }
+
+    fn caller(id: u32, offset_hz: f32) -> StationParams {
+        StationParams {
+            id: StationId(id),
+            callsign: "TEST".to_string(),
+            exchange: Exchange::new(vec!["5NN".to_string()]),
+            frequency_offset_hz: offset_hz,
+            wpm: 20,
+            amplitude: 0.5,
+            reaction_delay_ms: 0,
+        }
+    }
+
+    fn segment(content: &str, segment_type: MessageSegmentType) -> MessageSegment {
+        MessageSegment {
+            content: content.to_string(),
+            segment_type,
+        }
+    }
+
+    fn rms(samples: &[f32]) -> f64 {
+        (samples.iter().map(|&x| (x as f64).powi(2)).sum::<f64>() / samples.len() as f64).sqrt()
+    }
+
+    fn db(amplitude_ratio: f64) -> f64 {
+        20.0 * amplitude_ratio.log10()
+    }
+
+    /// Render `seconds` of audio in device-sized blocks.
+    fn render(mixer: &mut Mixer, seconds: f32) -> Vec<f32> {
+        let mut output = vec![0.0; (seconds * SAMPLE_RATE as f32) as usize];
+        for block in output.chunks_mut(512) {
+            mixer.fill_buffer(block);
+        }
+        output
+    }
+
+    /// Level of a caller sending a string of dashes at `offset_hz`.
+    fn caller_level(settings: &AudioSettings, offset_hz: f32) -> f64 {
+        let mut mixer = Mixer::new(SAMPLE_RATE, settings.clone());
+        mixer.add_station(&caller(1, offset_hz), "TTTTTTTT");
+        rms(&render(&mut mixer, 2.0))
+    }
 
     #[test]
     fn update_settings_keeps_device_sample_rate() {
@@ -506,5 +602,254 @@ mod tests {
 
         assert_eq!(mixer.settings.sample_rate, 48000);
         assert_eq!(mixer.settings.master_volume, 0.3);
+    }
+
+    #[test]
+    fn off_frequency_callers_are_attenuated_by_the_receiver_filter() {
+        // Measured through the whole mixer with the noise off; the levels are
+        // far below the clipper's knee and far above the dither.
+        let settings = silent_band();
+        let bandwidth = settings.noise_bandwidth;
+        let on_frequency = caller_level(&settings, 0.0);
+        for offset in [bandwidth, -bandwidth] {
+            let loss = db(caller_level(&settings, offset) / on_frequency);
+            println!("caller at {offset:+.0} Hz: {loss:.1} dB");
+            assert!(
+                loss < -20.0,
+                "caller at {offset:+} Hz only {loss:.1} dB down"
+            );
+        }
+        // Default caller spread is +/-150 Hz: inside the passband, so the
+        // loss at its edges is small.
+        for offset in [150.0, -150.0] {
+            let loss = db(caller_level(&settings, offset) / on_frequency);
+            println!("caller at {offset:+.0} Hz: {loss:.1} dB");
+            assert!(loss > -2.0, "caller at {offset:+} Hz lost {loss:.1} dB");
+        }
+    }
+
+    #[test]
+    fn callers_bypass_the_filter_when_it_is_set_to_noise_only() {
+        let settings = AudioSettings {
+            filter_callers: false,
+            ..silent_band()
+        };
+        let on_frequency = caller_level(&settings, 0.0);
+        let loss = db(caller_level(&settings, settings.noise_bandwidth) / on_frequency);
+        assert!(
+            loss.abs() < 0.5,
+            "unfiltered caller changed by {loss:.1} dB"
+        );
+    }
+
+    #[test]
+    fn noise_follows_the_configured_passband_from_startup_and_after_changes() {
+        fn tone_power(samples: &[f32], frequency: f64) -> f64 {
+            let (mut re, mut im) = (0.0, 0.0);
+            for (index, &sample) in samples.iter().enumerate() {
+                let phase = std::f64::consts::TAU * frequency * index as f64 / SAMPLE_RATE as f64;
+                re += sample as f64 * phase.cos();
+                im += sample as f64 * phase.sin();
+            }
+            re * re + im * im
+        }
+        // Average over short frames so one random spectral null cannot decide
+        fn band_power(samples: &[f32], frequency: f64) -> f64 {
+            samples
+                .as_chunks::<4800>()
+                .0
+                .iter()
+                .map(|frame| tone_power(frame, frequency))
+                .sum()
+        }
+        let quiet_effects = NoiseSettings {
+            crash_rate: 0.0,
+            crash_intensity: 0.0,
+            pop_rate: 0.0,
+            pop_intensity: 0.0,
+            qrn_intensity: 0.0,
+        };
+        let narrow_high = AudioSettings {
+            sample_rate: SAMPLE_RATE,
+            tone_frequency_hz: 1000.0,
+            noise_bandwidth: 100.0,
+            noise: quiet_effects,
+            ..AudioSettings::default()
+        };
+        let mut mixer = Mixer::new(SAMPLE_RATE, narrow_high.clone());
+        let samples = render(&mut mixer, 4.0);
+        assert!(band_power(&samples, 1000.0) > band_power(&samples, 600.0) * 100.0);
+
+        mixer.update_settings(AudioSettings {
+            tone_frequency_hz: 600.0,
+            ..narrow_high
+        });
+        render(&mut mixer, 0.5);
+        let samples = render(&mut mixer, 4.0);
+        assert!(band_power(&samples, 600.0) > band_power(&samples, 1000.0) * 100.0);
+    }
+
+    #[test]
+    fn sidetone_is_not_filtered() {
+        // The same message through the narrowest and the widest receiver
+        // filter, with the sidetone pitched outside the narrow one's reach.
+        let render_sidetone = |bandwidth: f32| {
+            let mut mixer = Mixer::new(
+                SAMPLE_RATE,
+                AudioSettings {
+                    noise_bandwidth: bandwidth,
+                    ..silent_band()
+                },
+            );
+            mixer.play_user_message_segmented(
+                MessageId(1),
+                &[segment("TEST", MessageSegmentType::Cq)],
+                25,
+            );
+            render(&mut mixer, 1.0)
+        };
+        let narrow = render_sidetone(100.0);
+        let wide = render_sidetone(1000.0);
+        let difference = narrow
+            .iter()
+            .zip(&wide)
+            .fold(0.0_f32, |max, (a, b)| max.max((a - b).abs()));
+        // Only the output dither (+/-0.0005) differs between the renders
+        assert!(difference < 0.002, "sidetone changed by {difference}");
+
+        // Sidetone level is 0.8 times master volume, and it starts at once
+        let peak = narrow.iter().fold(0.0_f32, |max, &x| max.max(x.abs()));
+        let expected = 0.8 * AudioSettings::default().master_volume;
+        assert!((peak - expected).abs() < 0.01, "sidetone peak {peak}");
+        let first_10_ms = &narrow[..SAMPLE_RATE as usize / 100];
+        assert!(rms(first_10_ms) > 0.1, "sidetone was delayed");
+    }
+
+    #[test]
+    fn user_events_do_not_depend_on_buffer_size() {
+        // Segment completions arrive in order, each before the message
+        // completes, at the same sample position whatever the device's
+        // buffer size.
+        let events_for = |block: usize| {
+            let mut mixer = Mixer::new(SAMPLE_RATE, silent_band());
+            mixer.play_user_message_segmented(
+                MessageId(7),
+                &[
+                    segment("K1ABC", MessageSegmentType::TheirCallsign),
+                    segment("5NN 05", MessageSegmentType::OurExchange),
+                ],
+                30,
+            );
+            let mut events = Vec::new();
+            let mut buffer = vec![0.0; block];
+            let mut position = 0;
+            while position < SAMPLE_RATE as usize * 6 {
+                let (_, completed, segments) = mixer.fill_buffer(&mut buffer);
+                for (id, segment_type) in segments {
+                    assert_eq!(id, MessageId(7));
+                    events.push((format!("{segment_type:?}"), position / 4096));
+                }
+                if let Some(id) = completed {
+                    assert_eq!(id, MessageId(7));
+                    events.push(("complete".to_string(), position / 4096));
+                }
+                position += block;
+            }
+            events
+        };
+        let coarse = events_for(4096);
+        assert_eq!(
+            coarse
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>(),
+            ["TheirCallsign", "OurExchange", "complete"]
+        );
+        // Smaller buffers report within the same 4096-sample window
+        for block in [64, 512, 1024] {
+            assert_eq!(events_for(block), coarse, "block size {block}");
+        }
+    }
+
+    #[test]
+    fn callers_keep_sending_and_complete_while_rx_is_muted() {
+        let settings = AudioSettings {
+            mute_sidetone_during_tx: true,
+            ..silent_band()
+        };
+        assert!(settings.mute_rx_during_tx);
+        let mut mixer = Mixer::new(SAMPLE_RATE, settings);
+        // A long transmission by the user, and a short one by a caller
+        mixer.play_user_message_segmented(
+            MessageId(1),
+            &[segment("CQ CQ CQ TEST", MessageSegmentType::Cq)],
+            20,
+        );
+        mixer.add_station(&caller(9, 0.0), "E");
+
+        let mut completed = Vec::new();
+        let mut output = Vec::new();
+        let mut buffer = vec![0.0; 512];
+        for _ in 0..SAMPLE_RATE as usize / 512 {
+            let (stations, user, _) = mixer.fill_buffer(&mut buffer);
+            assert!(user.is_none(), "the user message should still be going");
+            completed.extend(stations);
+            output.extend_from_slice(&buffer);
+        }
+        assert_eq!(completed, [StationId(9)]);
+        // Nothing but dither is heard: RX and sidetone are both muted
+        let after_ramp = &output[SAMPLE_RATE as usize / 50..];
+        let peak = after_ramp.iter().fold(0.0_f32, |max, &x| max.max(x.abs()));
+        assert!(peak < 0.001, "heard {peak} while muted");
+    }
+
+    #[test]
+    fn rx_fades_out_for_tx_and_back_in_afterwards() {
+        let settings = AudioSettings {
+            mute_sidetone_during_tx: true,
+            ..silent_band()
+        };
+        let mut mixer = Mixer::new(SAMPLE_RATE, settings);
+        // A caller holding a long string of dashes throughout
+        mixer.add_station(&caller(1, 0.0), "TTTTTTTTTTTTTTTTTTTTTTTT");
+        let before = render(&mut mixer, 0.5);
+        mixer.play_user_message_segmented(
+            MessageId(1),
+            &[segment("E", MessageSegmentType::Cq)],
+            20,
+        );
+        let mut during = vec![0.0; 2048];
+        let (_, completed, _) = mixer.fill_buffer(&mut during);
+        assert!(completed.is_none());
+        // Run on until the user's message has finished, then listen again
+        let mut buffer = vec![0.0; 512];
+        while mixer.segmented_user_station.is_some() {
+            mixer.fill_buffer(&mut buffer);
+        }
+        let after = render(&mut mixer, 0.5);
+
+        // Muting is a ramp of about 5 ms, not a cut: still audible in the
+        // first millisecond, silent after 10 ms.
+        assert!(rms(&during[..48]) > 0.05, "RX was cut instantly");
+        assert!(rms(&during[480..]) < 0.001, "RX was not muted");
+        // A 600 Hz tone at the caller's level moves at most 0.03 per sample;
+        // a hard cut at a peak would be ten times that.
+        let largest_step = during
+            .windows(2)
+            .fold(0.0_f32, |max, pair| max.max((pair[1] - pair[0]).abs()));
+        assert!(largest_step < 0.05, "mute stepped by {largest_step}");
+        // The caller was sending all along and is heard again at full level
+        let recovered = db(rms(&after[4800..]) / rms(&before[4800..]));
+        assert!(recovered.abs() < 1.5, "RX came back {recovered:+.1} dB");
+    }
+
+    #[test]
+    fn render_scratch_does_not_grow_for_device_sized_buffers() {
+        let mut mixer = Mixer::new(SAMPLE_RATE, AudioSettings::default());
+        let capacity = mixer.rx.capacity();
+        for size in [64, 512, 4096, RX_SCRATCH_CAPACITY] {
+            mixer.fill_buffer(&mut vec![0.0; size]);
+            assert_eq!(mixer.rx.capacity(), capacity, "reallocated at {size}");
+        }
     }
 }

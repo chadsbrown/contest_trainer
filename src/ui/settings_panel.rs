@@ -336,18 +336,35 @@ pub fn render_settings_panel(
                 });
 
                 ui.horizontal(|ui| {
-                    ui.label("Noise Bandwidth (Hz):");
+                    ui.label("Receiver Bandwidth (Hz):");
                     if ui
                         .add(
                             egui::Slider::new(&mut settings.audio.noise_bandwidth, 100.0..=1000.0)
                                 .fixed_decimals(0),
                         )
-                        .on_hover_text("Simulates receiver CW filter bandwidth")
+                        .on_hover_text(
+                            "Width of the receiver's CW filter, centered on the tone frequency",
+                        )
                         .changed()
                     {
                         *settings_changed = true;
                     }
                 });
+
+                if ui
+                    .checkbox(
+                        &mut settings.audio.filter_callers,
+                        "Receiver filter applies to callers",
+                    )
+                    .on_hover_text(
+                        "On: callers away from your tone frequency are attenuated by the \
+                         receiver filter, as on a real radio. Off: the filter shapes only \
+                         the noise",
+                    )
+                    .changed()
+                {
+                    *settings_changed = true;
+                }
 
                 ui.horizontal(|ui| {
                     ui.label("Master Volume:");
