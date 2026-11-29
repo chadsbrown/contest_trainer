@@ -337,6 +337,8 @@ pub struct Mixer {
     pub noise: NoiseGenerator,
     pub filter: ReceiverFilter,
     pub settings: AudioSettings,
+    /// How many stations have been started since the mixer was created
+    pub stations_started: u64,
     /// Received audio for the buffer being rendered
     rx: Vec<f32>,
     /// Current RX gain: 1.0 normally, ramping to 0.0 while RX is muted
@@ -359,6 +361,7 @@ impl Mixer {
                 sample_rate,
                 ..settings
             },
+            stations_started: 0,
             rx: Vec::with_capacity(RX_SCRATCH_CAPACITY),
             rx_gain: 1.0,
         }
@@ -374,6 +377,7 @@ impl Mixer {
             &self.settings.qsb,
         );
         self.stations.push(station);
+        self.stations_started += 1;
     }
 
     /// Start playing a segmented user message with element-level tracking

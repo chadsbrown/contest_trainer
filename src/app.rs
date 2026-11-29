@@ -1,6 +1,7 @@
 use crossbeam_channel::{bounded, Receiver, Sender};
 use egui::Key;
 use egui_file_dialog::FileDialog;
+use std::collections::HashMap;
 use std::time::Instant;
 
 use crate::audio::AudioEngine;
@@ -8,7 +9,8 @@ use crate::config::AppSettings;
 use crate::contest::{self, Contest, ContestDescriptor, FieldKind};
 use crate::cty::CtyDat;
 use crate::messages::{
-    AudioCommand, AudioEvent, MessageId, MessageSegment, MessageSegmentType, StationParams,
+    AudioCommand, AudioEvent, MessageId, MessageSegment, MessageSegmentType, StationId,
+    StationParams,
 };
 use crate::state::{
     CallsignRepeat, ContestState, QsoContext, StationTxType, StatusColor, UserTxType,
@@ -105,6 +107,14 @@ pub struct ContestApp {
 
     // Timing for caller spawning
     last_cq_finished: Option<Instant>,
+
+    // Silence on frequency: callers left waiting call again on their own
+    /// How many station transmissions we have started
+    stations_started: u64,
+    /// Since when no station has been sending (None while one is)
+    rx_quiet_since: Option<Instant>,
+    /// When each waiting caller will next act if they hear nothing from us
+    silence_deadlines: HashMap<StationId, Instant>,
 
     // Noise toggle state
     pub noise_enabled: bool,
@@ -233,6 +243,9 @@ impl ContestApp {
             settings_error,
             last_exchange_field_index: 0,
             last_cq_finished: None,
+            stations_started: 0,
+            rx_quiet_since: Some(Instant::now()),
+            silence_deadlines: HashMap::new(),
             noise_enabled,
             saved_noise_level,
             session_stats: SessionStats::new(),
@@ -304,13 +317,39 @@ impl ContestApp {
         });
     }
 
+    /// Put a station's transmission on the air
+    fn start_station(&mut self, params: StationParams) {
+        self.stations_started += 1;
+        self.rx_quiet_since = None;
+        let _ = self.cmd_tx.send(AudioCommand::StartStation(params));
+    }
+
+    /// Stop everything on the air, ours and theirs
+    fn stop_all_audio(&mut self) {
+        self.rx_quiet_since = Some(Instant::now());
+        let _ = self.cmd_tx.send(AudioCommand::StopAll);
+    }
+
     /// Start a transmission from `caller`, on their frequency and at their speed
-    fn station_sends(&self, caller: &ActiveCaller, message: String) {
-        let _ = self.cmd_tx.send(AudioCommand::StartStation(StationParams {
+    fn station_sends(&mut self, caller: &ActiveCaller, message: String) {
+        self.start_station(StationParams {
             callsign: message,
             reaction_delay_ms: 0,
             ..caller.params.clone()
-        }));
+        });
+    }
+
+    /// `caller` sends their callsign in answer to a CQ, a TU or a "?". Their
+    /// reaction time varies a little every time, so a pileup that calls again
+    /// never comes back in quite the same order.
+    fn caller_calls(&mut self, caller: &ActiveCaller) {
+        let reaction_delay_ms = self
+            .caller_manager
+            .reaction_delay(caller.params.reaction_delay_ms);
+        self.start_station(StationParams {
+            reaction_delay_ms,
+            ..caller.params.clone()
+        });
     }
 
     fn send_cq(&mut self) {
@@ -565,7 +604,7 @@ impl ContestApp {
         }
 
         // Stop any current audio
-        let _ = self.cmd_tx.send(AudioCommand::StopAll);
+        self.stop_all_audio();
 
         // Find matching caller and select them (clone to avoid borrow issues)
         let matching_caller =
@@ -620,7 +659,7 @@ impl ContestApp {
         }
 
         // Stop any current audio
-        let _ = self.cmd_tx.send(AudioCommand::StopAll);
+        self.stop_all_audio();
 
         // If we have an entered callsign, try to select a matching caller (clone to avoid borrow issues)
         let entered_call = self.callsign_input.trim().to_uppercase();
@@ -810,7 +849,7 @@ impl ContestApp {
         }
 
         // Stop any current station audio
-        let _ = self.cmd_tx.send(AudioCommand::StopAll);
+        self.stop_all_audio();
 
         // Send the AGN message
         let agn_message = self.settings.user.agn_message.clone();
@@ -833,7 +872,7 @@ impl ContestApp {
         }
 
         // Stop any current station audio
-        let _ = self.cmd_tx.send(AudioCommand::StopAll);
+        self.stop_all_audio();
 
         // Send the AGN message
         let agn_message = self.settings.user.agn_message.clone();
@@ -855,6 +894,12 @@ impl ContestApp {
     fn process_audio_events(&mut self) {
         while let Ok(event) = self.event_rx.try_recv() {
             match event {
+                AudioEvent::StationsQuiet { started } => {
+                    // Out of date if we have started another station since
+                    if started == self.stations_started {
+                        self.rx_quiet_since = Some(Instant::now());
+                    }
+                }
                 AudioEvent::UserMessageComplete(id) => {
                     if self.user_tx == Some(id) {
                         self.user_tx = None;
@@ -980,11 +1025,11 @@ impl ContestApp {
         // Start audio for each tail-ender and build caller list
         let callers: Vec<ActiveCaller> = responding
             .into_iter()
-            .map(|params| {
-                let _ = self.cmd_tx.send(AudioCommand::StartStation(params.clone()));
-                ActiveCaller { params }
-            })
+            .map(|params| ActiveCaller { params })
             .collect();
+        for caller in &callers {
+            self.caller_calls(caller);
+        }
 
         self.context.set_callers(callers);
         self.state = ContestState::StationsCalling;
@@ -1004,6 +1049,79 @@ impl ContestApp {
         }
     }
 
+    /// Callers we leave waiting do not wait for ever. When the frequency has
+    /// been silent for a couple of seconds, each one drops their call in
+    /// again, and one who has run out of patience leaves instead.
+    fn check_caller_silence(&mut self) {
+        // Only while callers are waiting on us and we are saying nothing
+        if self.state != ContestState::StationsCalling || self.user_tx.is_some() {
+            self.silence_deadlines.clear();
+            return;
+        }
+        let now = Instant::now();
+
+        // Each caller starts listening when the frequency goes quiet
+        let present: Vec<StationId> = self
+            .context
+            .active_callers
+            .iter()
+            .map(|c| c.params.id)
+            .collect();
+        self.silence_deadlines.retain(|id, _| present.contains(id));
+        if self.rx_quiet_since.is_some() {
+            for id in &present {
+                if !self.silence_deadlines.contains_key(id) {
+                    let deadline = now + self.caller_manager.silence_wait();
+                    self.silence_deadlines.insert(*id, deadline);
+                }
+            }
+        }
+
+        let mut due: Vec<(Instant, StationId)> = self
+            .silence_deadlines
+            .iter()
+            .filter(|(_, deadline)| **deadline <= now)
+            .map(|(id, deadline)| (*deadline, *id))
+            .collect();
+        due.sort_by_key(|(deadline, _)| *deadline);
+
+        let mut someone_called = false;
+        for (_, id) in due {
+            self.silence_deadlines.remove(&id);
+            if self.caller_manager.on_silence(id) {
+                let caller = self
+                    .context
+                    .active_callers
+                    .iter()
+                    .find(|c| c.params.id == id)
+                    .cloned();
+                if let Some(caller) = caller {
+                    let callsign = caller.params.callsign.clone();
+                    self.station_sends(&caller, callsign);
+                    someone_called = true;
+                }
+            } else {
+                self.context.remove_caller(id);
+            }
+        }
+
+        // One station calling prompts the others still listening to jump in
+        if someone_called {
+            use rand::Rng;
+            let mut rng = rand::rng();
+            for deadline in self.silence_deadlines.values_mut() {
+                let jump_in = now + std::time::Duration::from_millis(rng.random_range(150..700));
+                *deadline = (*deadline).min(jump_in);
+            }
+        }
+
+        if self.context.active_callers.is_empty() {
+            // Everyone gave up on us
+            self.context.reset();
+            self.state = ContestState::Idle;
+        }
+    }
+
     /// The station's turn: decide what they send in reply to our last transmission
     fn handle_station_response(&mut self) {
         use rand::Rng;
@@ -1015,11 +1133,13 @@ impl ContestApp {
         let caller = match self.context.get_current_caller() {
             Some(c) => c.clone(),
             None => {
-                // Nobody singled out - all callers send their callsign again
-                for caller in &self.context.active_callers {
-                    let _ = self
-                        .cmd_tx
-                        .send(AudioCommand::StartStation(caller.params.clone()));
+                // Nobody singled out - the callers send their callsigns again.
+                // Now and then one stays quiet; if they all do, the silence
+                // brings them back shortly (see check_caller_silence).
+                for caller in self.context.active_callers.clone() {
+                    if !self.caller_manager.sits_out_repeat() {
+                        self.caller_calls(&caller);
+                    }
                 }
                 self.state = ContestState::StationsCalling;
                 return;
@@ -1166,11 +1286,11 @@ impl ContestApp {
 
         let callers: Vec<ActiveCaller> = responding
             .into_iter()
-            .map(|params| {
-                let _ = self.cmd_tx.send(AudioCommand::StartStation(params.clone()));
-                ActiveCaller { params }
-            })
+            .map(|params| ActiveCaller { params })
             .collect();
+        for caller in &callers {
+            self.caller_calls(caller);
+        }
 
         self.context.set_callers(callers);
         self.state = ContestState::StationsCalling;
@@ -1182,7 +1302,7 @@ impl ContestApp {
             // F1 - Send CQ (always available)
             if i.key_pressed(Key::F1) {
                 if settings_valid {
-                    let _ = self.cmd_tx.send(AudioCommand::StopAll);
+                    self.stop_all_audio();
                     self.caller_manager.on_cq_restart();
                     self.callsign_input.clear();
                     self.clear_exchange_inputs();
@@ -1237,7 +1357,7 @@ impl ContestApp {
                     InputField::Callsign => {
                         if self.callsign_input.trim().is_empty() {
                             // Empty callsign field - act like F1
-                            let _ = self.cmd_tx.send(AudioCommand::StopAll);
+                            self.stop_all_audio();
                             self.caller_manager.on_cq_restart();
                             self.callsign_input.clear();
                             self.clear_exchange_inputs();
@@ -1377,6 +1497,9 @@ impl eframe::App for ContestApp {
 
         // Check waiting states
         self.check_waiting_states();
+
+        // Callers left waiting in silence call again or leave
+        self.check_caller_silence();
 
         // Handle keyboard input
         self.handle_keyboard(ctx);
@@ -1527,7 +1650,6 @@ impl eframe::App for ContestApp {
 mod tests {
     use super::*;
     use crate::contest::Exchange;
-    use crate::messages::StationId;
     use crossbeam_channel::unbounded;
 
     /// App with no audio device and no settings file. The test plays the
@@ -1547,6 +1669,8 @@ mod tests {
         settings.simulation.agn_request_probability = 0.0;
         settings.simulation.call_correction.correction_probability = 1.0;
         settings.simulation.station_probability = 0.0;
+        // Everyone asked to repeat does so
+        settings.simulation.pileup.repeat_sit_out_probability = 0.0;
         Harness {
             app: ContestApp::with_parts(settings, None, cmd_tx, event_rx),
             cmd_rx,
@@ -1603,6 +1727,50 @@ mod tests {
             if self.app.state == ContestState::WaitingForStation {
                 self.app.handle_station_response();
             }
+        }
+
+        /// Callers known to the caller manager are calling, each with the
+        /// given number of attempts in them (this call included)
+        fn pileup_calls(&mut self, callers: Vec<(ActiveCaller, u8)>) {
+            for (caller, patience) in &callers {
+                self.app
+                    .caller_manager
+                    .admit_calling(caller.params.clone(), *patience);
+            }
+            self.app.rx_quiet_since = None;
+            self.callers_arrive(callers.into_iter().map(|(caller, _)| caller).collect());
+        }
+
+        /// Every station finishes sending
+        fn frequency_goes_quiet(&mut self) {
+            self.event_tx
+                .send(AudioEvent::StationsQuiet {
+                    started: self.app.stations_started,
+                })
+                .unwrap();
+            self.app.process_audio_events();
+        }
+
+        /// Silence lasts long enough for every caller listening to act on it
+        fn silence_drags_on(&mut self) {
+            self.app.check_caller_silence();
+            let past = Instant::now() - std::time::Duration::from_millis(1);
+            for deadline in self.app.silence_deadlines.values_mut() {
+                *deadline = past;
+            }
+            self.app.check_caller_silence();
+        }
+
+        /// The reaction delay of each station transmission started since the
+        /// last check
+        fn station_delays(&mut self) -> Vec<u32> {
+            self.cmd_rx
+                .try_iter()
+                .filter_map(|cmd| match cmd {
+                    AudioCommand::StartStation(params) => Some(params.reaction_delay_ms),
+                    _ => None,
+                })
+                .collect()
         }
 
         /// What stations have been told to send since the last check
@@ -1843,5 +2011,173 @@ mod tests {
             );
         assert!(app.reload_callsign_source_if_changed());
         assert!(!app.reload_callsign_source_if_changed());
+    }
+    #[test]
+    fn pileup_asked_to_repeat_comes_back_with_different_timing() {
+        let mut h = harness();
+        let mut slow = caller(1, "W1AW");
+        slow.params.reaction_delay_ms = 400;
+        h.callers_arrive(vec![slow, caller(2, "K3LR")]);
+
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..20 {
+            h.app.handle_f8_agn();
+            h.finish_user_tx();
+            let delays = h.station_delays();
+            assert_eq!(delays.len(), 2, "both callers repeat");
+            // Usual reaction time, give or take the default 200 ms jitter
+            assert!((200..=600).contains(&delays[0]), "delay {}", delays[0]);
+            assert!((50..=200).contains(&delays[1]), "delay {}", delays[1]);
+            seen.insert(delays[0]);
+        }
+        assert!(seen.len() > 5, "repeats were not varied: {seen:?}");
+        // The caller's own reaction time is unchanged for next time
+        assert_eq!(
+            h.app.context.active_callers[0].params.reaction_delay_ms,
+            400
+        );
+    }
+
+    #[test]
+    fn callers_who_sit_out_a_repeat_come_back_on_their_own() {
+        let mut h = harness();
+        h.app.settings.simulation.pileup.repeat_sit_out_probability = 1.0;
+        h.app
+            .caller_manager
+            .update_settings(h.app.settings.simulation.clone());
+        h.pileup_calls(vec![(caller(1, "W1AW"), 5), (caller(2, "K3LR"), 5)]);
+
+        // "?" and nobody answers: the callers are still there
+        h.app.handle_f8_agn();
+        h.finish_user_tx();
+        assert_eq!(h.app.state, ContestState::StationsCalling);
+        assert!(h.station_messages().is_empty());
+        assert_eq!(h.app.context.active_callers.len(), 2);
+
+        // Hearing nothing, they call again
+        h.silence_drags_on();
+        let mut calls = h.station_messages();
+        calls.sort();
+        assert_eq!(calls, ["K3LR", "W1AW"]);
+    }
+
+    #[test]
+    fn callers_left_in_silence_call_again_then_give_up() {
+        let mut h = harness();
+        // Two attempts each: the call they have just made, and one more
+        h.pileup_calls(vec![(caller(1, "W1AW"), 2), (caller(2, "K3LR"), 2)]);
+
+        // Still sending: nobody is listening for us yet
+        h.app.check_caller_silence();
+        assert!(h.app.silence_deadlines.is_empty());
+
+        // They finish, we send nothing, and after a wait they call again
+        h.frequency_goes_quiet();
+        h.app.check_caller_silence();
+        assert_eq!(h.app.silence_deadlines.len(), 2);
+        assert!(
+            h.station_messages().is_empty(),
+            "no call before the wait is up"
+        );
+        h.silence_drags_on();
+        let mut calls = h.station_messages();
+        calls.sort();
+        assert_eq!(calls, ["K3LR", "W1AW"]);
+        assert_eq!(h.app.state, ContestState::StationsCalling);
+
+        // Still nothing from us: out of patience, they leave
+        h.frequency_goes_quiet();
+        h.silence_drags_on();
+        assert!(h.station_messages().is_empty());
+        assert_eq!(h.app.state, ContestState::Idle);
+        assert!(h.app.context.active_callers.is_empty());
+        assert!(h.app.context.current_caller.is_none());
+    }
+
+    #[test]
+    fn one_caller_leaving_does_not_end_the_pileup() {
+        let mut h = harness();
+        // W1AW has no attempts left; K3LR has plenty
+        h.pileup_calls(vec![(caller(1, "W1AW"), 1), (caller(2, "K3LR"), 5)]);
+        h.frequency_goes_quiet();
+        h.silence_drags_on();
+        assert_eq!(h.station_messages(), ["K3LR"]);
+        assert_eq!(h.app.state, ContestState::StationsCalling);
+        assert_eq!(h.app.context.active_callers.len(), 1);
+
+        // We finally answer with the call of the station that left: the one
+        // still there takes it as a busted call and corrects us
+        h.app.callsign_input = "W1AW".to_string();
+        h.app.handle_callsign_submit();
+        h.finish_user_tx();
+        assert_eq!(h.app.state, CORRECTION);
+        // A correction is the call sent once or, for emphasis, twice
+        let correction = h.station_messages();
+        assert!(matches!(correction[..], [ref call] if call == "K3LR" || call == "K3LR K3LR"));
+    }
+
+    #[test]
+    fn one_caller_calling_again_brings_the_others_in() {
+        let mut h = harness();
+        h.pileup_calls(vec![(caller(1, "W1AW"), 5), (caller(2, "K3LR"), 5)]);
+        h.frequency_goes_quiet();
+        h.app.check_caller_silence();
+
+        // W1AW's wait is up; K3LR would have waited much longer
+        let now = Instant::now();
+        let later = now + std::time::Duration::from_secs(60);
+        h.app.silence_deadlines.insert(StationId(1), now);
+        h.app.silence_deadlines.insert(StationId(2), later);
+        h.app.check_caller_silence();
+        assert_eq!(h.station_messages(), ["W1AW"]);
+        let k3lr = h.app.silence_deadlines[&StationId(2)];
+        assert!(k3lr < now + std::time::Duration::from_secs(1));
+    }
+
+    #[test]
+    fn transmitting_stops_callers_calling_again() {
+        let mut h = harness();
+        h.pileup_calls(vec![(caller(1, "W1AW"), 5)]);
+        h.frequency_goes_quiet();
+        h.app.check_caller_silence();
+        assert_eq!(h.app.silence_deadlines.len(), 1);
+
+        // We answer before the caller's wait is up
+        h.app.callsign_input = "W1AW".to_string();
+        h.app.handle_callsign_submit();
+        h.app.check_caller_silence();
+        assert!(h.app.silence_deadlines.is_empty());
+        h.finish_user_tx();
+        assert_eq!(h.app.state, SENDING_EXCHANGE);
+        assert_eq!(h.station_messages(), ["BOB 123"]);
+
+        // Their exchange ends and we sit on it: nobody calls over the QSO
+        h.frequency_goes_quiet();
+        h.app.check_caller_silence();
+        assert!(h.app.silence_deadlines.is_empty());
+    }
+
+    #[test]
+    fn quiet_report_from_before_the_latest_transmission_is_ignored() {
+        let mut h = harness();
+        h.pileup_calls(vec![(caller(1, "W1AW"), 5)]);
+        let before = h.app.stations_started;
+
+        // The caller starts sending again (asked to repeat)...
+        h.app.handle_f8_agn();
+        h.finish_user_tx();
+        assert_eq!(h.station_messages(), ["W1AW"]);
+
+        // ...and only then does word arrive that the earlier call had ended
+        h.event_tx
+            .send(AudioEvent::StationsQuiet { started: before })
+            .unwrap();
+        h.app.process_audio_events();
+        assert!(h.app.rx_quiet_since.is_none());
+        h.app.check_caller_silence();
+        assert!(h.app.silence_deadlines.is_empty());
+
+        h.frequency_goes_quiet();
+        assert!(h.app.rx_quiet_since.is_some());
     }
 }

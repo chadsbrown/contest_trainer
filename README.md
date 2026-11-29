@@ -38,6 +38,7 @@ For a walkthrough of every setting and the operating flow, see the [User Guide](
 - **Background Noise**: Adjustable noise level, receiver bandwidth, static crashes and pops to simulate real band conditions
 - **Call Correction**: If you send a busted callsign, the station will usually correct you before giving its exchange (and sometimes won't, leaving you with a busted call)
 - **Callers Asking for Repeats**: Callers occasionally ask you to send your exchange again
+- **Impatient Callers**: Say nothing and waiting callers send their call again after a couple of seconds, then give up and leave if you keep them waiting. A pileup asked to repeat never comes back with quite the same timing
 - **Tail-Ender Support**: After your TU, stations that lost out in the pileup call again and new ones may tail-end, without waiting for your next CQ (or not)
 - **Partial Call Queries**: Use F5 to query a partial callsign when you can't copy the full call
 - **Score Tracking**: Track QSOs, points, and hourly rate
@@ -120,7 +121,8 @@ Settings for the selected contest. Each contest keeps its own.
 
 - **Tone Frequency**: Base pitch for CW tones (Hz)
 - **Noise Level**: Background noise intensity
-- **Noise Bandwidth**: Width of the receiver filter applied to the noise (100-1000 Hz)
+- **Receiver Bandwidth**: Width of the receiver's CW filter, centered on the tone frequency (100-1000 Hz)
+- **Receiver filter applies to callers**: When on (the default), callers away from your tone frequency are attenuated by the filter, as on a real radio. When off, the filter shapes only the noise
 - **Master Volume**: Overall audio volume
 - **Mute RX during TX (callers + noise)**: Realism (probably for most people this is more realistic.  yes, there are exceptions.)
 - **Mute sidetone during TX**: Mute your own transmitted audio while sending

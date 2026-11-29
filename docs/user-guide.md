@@ -295,6 +295,12 @@ This models real operator behavior—pausing to tune around, waiting for the pil
 
 More patient callers are more persistent, but even they exhibit natural variation. A caller with patience 3 might call on rounds 1 and 3, skipping round 2 entirely.
 
+### Repeats and Silence
+
+A pileup never comes back the same way twice. Each caller's reaction time varies a little every time they call, so when you repeat a CQ or send **?** the order and overlap shift. When you send **?** to a pileup, now and then one of the callers stays quiet that time.
+
+You can also just say nothing. Callers who hear nothing for a couple of seconds (1.5-4 s) send their call again on their own, and once one does, the others follow. This uses up their patience, so a caller you keep waiting eventually leaves; if they all leave, you are back to calling CQ. Typing does not hold them off, only transmitting does.
+
 These behaviors are controlled by the `[simulation.pileup]` settings.
 
 ---

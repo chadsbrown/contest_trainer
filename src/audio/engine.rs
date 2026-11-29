@@ -84,10 +84,15 @@ impl AudioEngine {
                 let mut mono_buffer = vec![0.0f32; num_frames];
 
                 // Fill the mono buffer
-                // Nothing waits on a station finishing, so those are not reported
-                let (_completed_stations, user_completed, completed_segments) = {
+                let (user_completed, completed_segments, quiet) = {
                     let mut mixer = mixer.lock().unwrap();
-                    mixer.fill_buffer(&mut mono_buffer)
+                    let (completed_stations, user_completed, completed_segments) =
+                        mixer.fill_buffer(&mut mono_buffer);
+                    // The frequency has gone quiet when the last station
+                    // still sending finishes
+                    let quiet = (!completed_stations.is_empty() && mixer.stations.is_empty())
+                        .then_some(mixer.stations_started);
+                    (user_completed, completed_segments, quiet)
                 };
 
                 // Convert to output format (duplicate mono to all channels)
@@ -106,6 +111,9 @@ impl AudioEngine {
                 }
                 if let Some(id) = user_completed {
                     let _ = event_tx.try_send(AudioEvent::UserMessageComplete(id));
+                }
+                if let Some(started) = quiet {
+                    let _ = event_tx.try_send(AudioEvent::StationsQuiet { started });
                 }
             },
             |err| {
