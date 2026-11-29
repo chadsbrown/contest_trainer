@@ -60,7 +60,7 @@ fn install_fonts(ctx: &egui::Context) {
     );
     add(
         "jetbrains-mono",
-        include_bytes!("../../assets/fonts/JetBrainsMono-Medium.ttf"),
+        include_bytes!("../../assets/fonts/JetBrainsMono-Medium-SlashedZero.ttf"),
     );
 
     // The built-in fonts stay behind ours as fallbacks for symbols

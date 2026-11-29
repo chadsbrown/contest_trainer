@@ -1170,7 +1170,7 @@ The default contest is the first in the registry (currently `arrldx`), with a fa
 
 Defined in `src/ui/theme.rs` and installed once at startup (`theme::install`). The app is always dark.
 
-- **Fonts** (embedded from `assets/fonts/`, SIL Open Font License): Inter Regular for text, Inter SemiBold for headings and large numbers, JetBrains Mono Medium for callsigns, exchanges and keycaps. egui's built-in fonts remain as fallbacks.
+- **Fonts** (embedded from `assets/fonts/`, SIL Open Font License): Inter Regular for text, Inter SemiBold for headings and large numbers, JetBrains Mono Medium for callsigns, exchanges and keycaps. The JetBrains Mono file is modified so the digit zero uses the font's slashed-zero glyph, to tell 0 from O (see `assets/fonts/README.md`). egui's built-in fonts remain as fallbacks.
 - **Text sizes** scale from the Font Size setting: Body, Button and Monospace at `font_size`, Small at `0.8x`, Heading at `1.35x`.
 - **Colours**: one accent (blue) for focus and selection, and green / amber / orange / red for good / in progress / needs attention / wrong. Status colours map as Gray to muted text, Yellow to amber, LightBlue to accent, Green to green, Orange to orange.
 
