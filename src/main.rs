@@ -18,8 +18,8 @@ use app::ContestApp;
 fn main() -> Result<(), eframe::Error> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([640.0, 375.0])
-            .with_min_inner_size([400.0, 280.0]),
+            .with_inner_size([700.0, 430.0])
+            .with_min_inner_size([520.0, 380.0]),
         ..Default::default()
     };
 

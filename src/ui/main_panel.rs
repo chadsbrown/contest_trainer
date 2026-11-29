@@ -1,20 +1,31 @@
-use crate::app::{ContestApp, InputField, Score};
+use crate::app::{ContestApp, InputField, KeyAction, Score};
 use crate::contest::normalize_exchange_input;
 use crate::state::StatusColor;
-use egui::{Color32, RichText, Vec2};
+use crate::ui::theme;
+use egui::{Align, Layout, RichText, Vec2};
 
 pub fn render_main_panel(ui: &mut egui::Ui, app: &mut ContestApp) {
-    // Contest type display
-    ui.horizontal_top(|ui| {
-        ui.label(RichText::new("Contest:").strong());
-        ui.label(app.contest.display_name());
+    let font_size = app.settings.user.font_size;
+
+    // Contest name, with the status on the right
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(app.contest.display_name())
+                .heading()
+                .color(theme::TEXT_STRONG),
+        );
+        if app.settings.user.show_status_line {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                render_status(ui, app);
+            });
+        }
     });
 
     ui.add_space(4.0);
 
     if let Some(notice) = app.settings_notice.clone() {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(notice).color(Color32::YELLOW));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(notice).color(theme::WARN));
             if ui.button("Dismiss").clicked() {
                 app.settings_notice = None;
             }
@@ -22,38 +33,26 @@ pub fn render_main_panel(ui: &mut egui::Ui, app: &mut ContestApp) {
         ui.add_space(4.0);
     }
 
-    // Top bar: Score display
-    render_score_bar(ui, &app.score, app.settings.user.wpm);
+    render_score_bar(ui, &app.score, app.settings.user.wpm, font_size);
 
-    ui.add_space(8.0);
-    ui.separator();
-    ui.add_space(8.0);
+    ui.add_space(6.0);
 
-    // Status indicator
-    if app.settings.user.show_status_line {
-        render_status(ui, app);
-        ui.add_space(12.0);
-    }
+    theme::card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        render_input_fields(ui, app);
+    });
 
-    // Input fields
-    render_input_fields(ui, app);
+    ui.add_space(6.0);
 
-    ui.add_space(12.0);
-    ui.separator();
-    ui.add_space(8.0);
-
-    // Function key hints
-    render_key_hints(ui);
+    theme::card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        render_last_qso(ui, app.last_qso_result.as_ref(), font_size);
+    });
 
     ui.add_space(8.0);
 
-    // Last QSO info
-    if let Some(ref last) = app.last_qso_result {
-        render_last_qso(ui, last);
-    }
+    render_key_hints(ui, app);
 
-    ui.add_space(8.0);
-    ui.separator();
     ui.add_space(8.0);
 
     // Bottom buttons
@@ -62,8 +61,6 @@ pub fn render_main_panel(ui: &mut egui::Ui, app: &mut ContestApp) {
             app.reset_score();
             app.session_stats.clear();
         }
-
-        ui.add_space(10.0);
 
         let noise_label = if app.noise_enabled {
             "Toggle Static (ON)"
@@ -74,50 +71,46 @@ pub fn render_main_panel(ui: &mut egui::Ui, app: &mut ContestApp) {
             app.toggle_noise();
         }
 
-        ui.add_space(10.0);
-
         if ui.button("Session Stats").clicked() {
             app.show_stats = !app.show_stats;
         }
     });
 }
 
-fn render_score_bar(ui: &mut egui::Ui, score: &Score, user_wpm: u8) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("QSOs:").strong());
-        ui.label(format!("{}", score.qso_count));
-
-        ui.add_space(20.0);
-
-        ui.label(RichText::new("Points:").strong());
-        ui.label(format!("{}", score.total_points));
-
-        ui.add_space(20.0);
-
-        ui.label(RichText::new("Rate:").strong());
-        ui.label(format!("{}/hr", score.hourly_rate()));
-
-        ui.add_space(20.0);
-
-        ui.label(RichText::new("Run WPM:").strong());
-        ui.label(format!("{}", user_wpm));
+fn render_score_bar(ui: &mut egui::Ui, score: &Score, user_wpm: u8, font_size: f32) {
+    ui.columns(4, |columns| {
+        theme::stat_tile(
+            &mut columns[0],
+            "QSOs",
+            &score.qso_count.to_string(),
+            font_size,
+        );
+        theme::stat_tile(
+            &mut columns[1],
+            "Points",
+            &score.total_points.to_string(),
+            font_size,
+        );
+        theme::stat_tile(
+            &mut columns[2],
+            "Rate / hr",
+            &score.hourly_rate().to_string(),
+            font_size,
+        );
+        theme::stat_tile(&mut columns[3], "Run WPM", &user_wpm.to_string(), font_size);
     });
 }
 
 fn render_status(ui: &mut egui::Ui, app: &ContestApp) {
     let (status_text, status_color) = app.get_status();
     let color = match status_color {
-        StatusColor::Gray => Color32::GRAY,
-        StatusColor::Yellow => Color32::YELLOW,
-        StatusColor::LightBlue => Color32::LIGHT_BLUE,
-        StatusColor::Green => Color32::from_rgb(100, 200, 100),
-        StatusColor::Orange => Color32::from_rgb(255, 165, 0),
+        StatusColor::Gray => theme::TEXT_MUTED,
+        StatusColor::Yellow => theme::WARN,
+        StatusColor::LightBlue => theme::ACCENT,
+        StatusColor::Green => theme::GOOD,
+        StatusColor::Orange => theme::ATTENTION,
     };
-
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Status:").strong());
-        ui.label(RichText::new(status_text).color(color));
-    });
+    theme::pill(ui, status_text, color);
 }
 
 fn render_input_fields(ui: &mut egui::Ui, app: &mut ContestApp) {
@@ -136,23 +129,33 @@ fn render_input_fields(ui: &mut egui::Ui, app: &mut ContestApp) {
         app.exchange_inputs = next;
     }
 
-    let label_size = (app.settings.user.font_size - 4.0).max(8.0);
+    // The entry fields are the focus of the window, so they are larger
+    // than the rest of the text
+    let font_size = app.settings.user.font_size;
+    let entry_font = egui::FontId::monospace(entry_font_size(font_size));
+    let field_height = entry_font.size + 14.0;
+    let margin = egui::Margin::symmetric(8, 6);
+
     egui::Grid::new("input_fields_grid")
         .num_columns(exchange_fields.len() + 1)
-        .spacing([6.0, 2.0])
+        .spacing([8.0, 4.0])
         .show(ui, |ui| {
-            ui.label(RichText::new("Call").size(label_size));
+            ui.label(theme::caption("Call", font_size));
             for field in exchange_fields.iter() {
-                ui.label(RichText::new(field.label).size(label_size));
+                ui.label(theme::caption(field.label, font_size));
             }
             ui.end_row();
 
             let mut call_edit = egui::TextEdit::singleline(&mut app.callsign_input)
-                .font(egui::TextStyle::Monospace);
+                .font(entry_font.clone())
+                .text_color(theme::TEXT_STRONG)
+                .margin(margin)
+                .vertical_align(Align::Center);
             if app.settings.user.show_main_hints {
                 call_edit = call_edit.hint_text("Callsign");
             }
-            let call_response = ui.add_sized(Vec2::new(120.0, 24.0), call_edit);
+            let call_width = exchange_field_width(CALLSIGN_WIDTH_CHARS, font_size);
+            let call_response = ui.add_sized(Vec2::new(call_width, field_height), call_edit);
 
             if call_response.changed() {
                 app.callsign_input = app.callsign_input.to_uppercase();
@@ -166,14 +169,16 @@ fn render_input_fields(ui: &mut egui::Ui, app: &mut ContestApp) {
             }
 
             for (idx, field) in exchange_fields.iter().enumerate() {
-                let width_px =
-                    exchange_field_width(ui, field.width_chars, app.settings.user.font_size);
+                let width_px = exchange_field_width(field.width_chars, font_size);
                 let mut exchange_edit = egui::TextEdit::singleline(&mut app.exchange_inputs[idx])
-                    .font(egui::TextStyle::Monospace);
+                    .font(entry_font.clone())
+                    .text_color(theme::TEXT_STRONG)
+                    .margin(margin)
+                    .vertical_align(Align::Center);
                 if app.settings.user.show_main_hints {
                     exchange_edit = exchange_edit.hint_text(field.placeholder);
                 }
-                let response = ui.add_sized(Vec2::new(width_px, 24.0), exchange_edit);
+                let response = ui.add_sized(Vec2::new(width_px, field_height), exchange_edit);
                 if response.changed() {
                     let normalized =
                         normalize_exchange_input(&app.exchange_inputs[idx], field.kind);
@@ -192,84 +197,83 @@ fn render_input_fields(ui: &mut egui::Ui, app: &mut ContestApp) {
         });
 }
 
-fn exchange_field_width(ui: &egui::Ui, width_chars: u8, font_size: f32) -> f32 {
-    let _ = ui;
-    let char_width = (font_size * 0.6).max(6.0);
-    char_width * width_chars as f32 + 8.0
+/// Room in the callsign field, in characters
+const CALLSIGN_WIDTH_CHARS: u8 = 11;
+
+fn entry_font_size(font_size: f32) -> f32 {
+    font_size * 1.4
 }
 
-fn render_key_hints(ui: &mut egui::Ui) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("F1").strong().monospace());
-        ui.label("CQ");
-        ui.add_space(10.0);
+/// Width of an entry field that holds `width_chars` monospace characters
+fn exchange_field_width(width_chars: u8, font_size: f32) -> f32 {
+    let char_width = entry_font_size(font_size) * 0.6;
+    char_width * width_chars as f32 + 18.0
+}
 
-        ui.label(RichText::new("F2").strong().monospace());
-        ui.label("Exchange");
-        ui.add_space(10.0);
+fn render_key_hints(ui: &mut egui::Ui, app: &mut ContestApp) {
+    const KEYS: [(&str, &str, KeyAction); 8] = [
+        ("F1", "CQ", KeyAction::Cq),
+        ("F2", "Exchange", KeyAction::Exchange),
+        ("F3", "TU", KeyAction::Tu),
+        ("F5", "His Call", KeyAction::HisCall),
+        ("F8", "?", KeyAction::Agn),
+        ("F12", "Wipe", KeyAction::Wipe),
+        ("Enter", "Submit", KeyAction::Submit),
+        ("Esc", "Stop", KeyAction::Stop),
+    ];
 
-        ui.label(RichText::new("F3").strong().monospace());
-        ui.label("TU");
-        ui.add_space(10.0);
-
-        ui.label(RichText::new("F5").strong().monospace());
-        ui.label("His Call");
-        ui.add_space(10.0);
-
-        ui.label(RichText::new("F8").strong().monospace());
-        ui.label("?");
-        ui.add_space(10.0);
-
-        ui.label(RichText::new("F12").strong().monospace());
-        ui.label("Wipe");
-        ui.add_space(10.0);
-
-        ui.label(RichText::new("Enter").strong().monospace());
-        ui.label("Submit");
-        ui.add_space(10.0);
-
-        ui.label(RichText::new("Esc").strong().monospace());
-        ui.label("Stop");
+    let font_size = app.settings.user.font_size;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(5.0, 6.0);
+        for (key, label, action) in KEYS {
+            if theme::keycap(ui, key, label, font_size, 14.0).clicked() {
+                app.perform(action);
+            }
+        }
     });
 }
 
-fn render_last_qso(ui: &mut egui::Ui, result: &crate::app::QsoResult) {
-    ui.add_space(4.0);
-
-    let call_indicator = if result.callsign_correct { "OK" } else { "X" };
-    let exch_indicator = if result.exchange_correct { "OK" } else { "X" };
-
-    let call_color = if result.callsign_correct {
-        Color32::GREEN
-    } else {
-        Color32::RED
-    };
-    let exch_color = if result.exchange_correct {
-        Color32::GREEN
-    } else {
-        Color32::RED
+fn render_last_qso(ui: &mut egui::Ui, result: Option<&crate::app::QsoResult>, font_size: f32) {
+    let Some(result) = result else {
+        ui.horizontal(|ui| {
+            ui.label(theme::caption("Last QSO", font_size));
+            ui.label(RichText::new("Nothing logged yet").color(theme::TEXT_MUTED));
+        });
+        return;
     };
 
     ui.horizontal(|ui| {
-        ui.label("Last QSO:");
-        ui.label(&result.callsign);
-        ui.label(RichText::new(format!("Call: {}", call_indicator)).color(call_color));
-        ui.label(RichText::new(format!("Exch: {}", exch_indicator)).color(exch_color));
+        ui.label(theme::caption("Last QSO", font_size));
+        ui.label(
+            RichText::new(&result.callsign)
+                .monospace()
+                .color(theme::TEXT_STRONG),
+        );
+        ui.add_space(6.0);
+        theme::mark(ui, result.callsign_correct, font_size);
+        ui.label("Call");
+        ui.add_space(6.0);
+        theme::mark(ui, result.exchange_correct, font_size);
+        ui.label("Exchange");
+
         if result.points > 0 {
-            ui.label(RichText::new(format!("+{} pts", result.points)).color(Color32::GREEN));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(RichText::new(format!("+{} pts", result.points)).color(theme::GOOD));
+            });
         }
     });
 
     // Show correct values if wrong
     if !result.callsign_correct || !result.exchange_correct {
         ui.horizontal(|ui| {
-            ui.add_space(60.0);
+            ui.label(theme::caption("Expected", font_size));
             ui.label(
                 RichText::new(format!(
-                    "Expected: {} {}",
+                    "{} {}",
                     result.expected_call, result.expected_exchange
                 ))
-                .weak(),
+                .monospace()
+                .color(theme::WARN),
             );
         });
     }

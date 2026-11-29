@@ -299,9 +299,9 @@ fn render_stats_content(ui: &mut egui::Ui, stats: &SessionStats) {
                     for qso in stats.qsos.iter().rev().take(15) {
                         // Callsign column
                         let call_color = if qso.callsign_correct {
-                            egui::Color32::GREEN
+                            crate::ui::theme::GOOD
                         } else {
-                            egui::Color32::RED
+                            crate::ui::theme::BAD
                         };
                         ui.label(
                             RichText::new(&qso.entered_callsign)
@@ -311,9 +311,9 @@ fn render_stats_content(ui: &mut egui::Ui, stats: &SessionStats) {
 
                         // Exchange column
                         let exch_color = if qso.exchange_correct {
-                            egui::Color32::GREEN
+                            crate::ui::theme::GOOD
                         } else {
-                            egui::Color32::RED
+                            crate::ui::theme::BAD
                         };
                         ui.label(
                             RichText::new(&qso.entered_exchange)
@@ -335,7 +335,7 @@ fn render_stats_content(ui: &mut egui::Ui, stats: &SessionStats) {
                                 agn_parts.push("X");
                             }
                             ui.label(
-                                RichText::new(agn_parts.join(",")).color(egui::Color32::YELLOW),
+                                RichText::new(agn_parts.join(",")).color(crate::ui::theme::WARN),
                             );
                         } else {
                             ui.label("-");
@@ -345,11 +345,11 @@ fn render_stats_content(ui: &mut egui::Ui, stats: &SessionStats) {
                         let is_correct = qso.callsign_correct && qso.exchange_correct;
                         let is_perfect = is_correct && !agn_used && !qso.used_f5_callsign;
                         let (result_text, result_color) = if is_perfect {
-                            ("OK", egui::Color32::GREEN)
+                            ("OK", crate::ui::theme::GOOD)
                         } else if is_correct {
-                            ("ok", egui::Color32::LIGHT_GREEN)
+                            ("ok", crate::ui::theme::GOOD_SOFT)
                         } else {
-                            ("ERR", egui::Color32::RED)
+                            ("ERR", crate::ui::theme::BAD)
                         };
                         ui.label(RichText::new(result_text).color(result_color));
                         ui.end_row();
