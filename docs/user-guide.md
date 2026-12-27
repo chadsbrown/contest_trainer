@@ -134,10 +134,11 @@ These fields are defined by the selected contest and can vary by contest type.
 - **Default**: `28-36` WPM
 - **Values**: 10-50 WPM (min must be <= max)
 
-### Filter Width (Hz)
-- **Purpose**: Total spread between calling stations (simulates real band conditions). Offsets are ± half the width.
+### Caller Spread (Hz)
+- **Purpose**: How far callers are spread around your frequency, as on a real band where nobody zero-beats you exactly. Each caller gets a random pitch up to half this value above or below your tone, so `300` puts callers anywhere within ±150 Hz.
 - **Default**: `300` Hz
 - **Values**: 100-500 Hz
+- **Note**: This is not a filter, and it does not change what you can hear. The receiver's filter is **Receiver Bandwidth** under Audio Settings; see [Caller Spread and the Receiver Filter](#caller-spread-and-the-receiver-filter) for how the two work together. This setting was labelled "Filter Width" in 0.8.0 and earlier; the settings file key, `frequency_spread_hz`, is unchanged.
 
 ### Signal Strength Range (Min/Max)
 - **Purpose**: Amplitude range for simulated station signals (simulates varying signal strengths)
@@ -185,7 +186,19 @@ These fields are defined by the selected contest and can vary by contest type.
 - **Default**: `true` (enabled)
 - **Values**: true/false
 
-With the defaults (350 Hz bandwidth, 300 Hz caller spread) every caller is inside the passband. If you narrow the bandwidth below the Filter Width set under Simulation Settings, the callers furthest from your frequency become hard or impossible to hear.
+### Caller Spread and the Receiver Filter
+
+Two settings decide which callers you hear, and they are independent:
+
+- **Caller Spread** (Simulation Settings) decides where callers are: how far above or below your frequency each one sits.
+- **Receiver Bandwidth** (Audio Settings) decides what you hear: it is a filter centered on your tone that cuts whatever falls outside it.
+
+Narrowing the receiver does not move the callers or squeeze them closer together. They keep the same pitches, and the ones outside the passband get weaker.
+
+- **Receiver wider than the spread** (the defaults, 350 Hz and 300 Hz): every caller is inside the passband and is heard at close to full strength.
+- **Receiver narrower than the spread**: callers near your frequency stay clear, those further out fade, and the furthest are hard or impossible to hear. As a rough guide, with a 100 Hz receiver and a 300 Hz spread only about a third of callers land inside the passband.
+
+A caller you cannot hear is still there. They keep calling, they count toward Max Simultaneous Stations, and they stay until their patience runs out. With a narrow receiver the status line can say a station is calling while you hear nothing, and there is no RIT to go and find them. If that happens often, widen the Receiver Bandwidth, reduce the Caller Spread, or turn off **Receiver Filter Applies to Callers**.
 
 ### Master Volume
 - **Purpose**: Overall audio volume

@@ -111,7 +111,7 @@ Settings for the selected contest. Each contest keeps its own.
 - **Max Simultaneous Stations**: How many stations can call at once (1-5)
 - **Station Probability**: How busy the band is - how often new stations find your frequency. Low values leave some CQs unanswered
 - **WPM Range**: Speed range for calling stations
-- **Filter Width**: Total spread between calling stations (Hz). Offsets are ± half the width. Default 300 Hz (min 100, max 500).
+- **Caller Spread**: How far callers are spread around your frequency (Hz). Each caller is up to half this far above or below it. Default 300 Hz (min 100, max 500). This is not a filter; see Receiver Bandwidth under Audio Settings. (Called "Filter Width" in 0.8.0 and earlier.)
 - **Signal Strength Range**: Volume variation between stations
 - **Caller Needs Repeat Probability**: Chance that a caller will send "AGN" or "?" requesting you repeat your exchange
 - **Filter Callers by Country**: Enable/disable country-based caller filtering. When enabled, controls the mix of domestic vs DX callers
@@ -121,7 +121,7 @@ Settings for the selected contest. Each contest keeps its own.
 
 - **Tone Frequency**: Base pitch for CW tones (Hz)
 - **Noise Level**: Background noise intensity
-- **Receiver Bandwidth**: Width of the receiver's CW filter, centered on the tone frequency (100-1000 Hz)
+- **Receiver Bandwidth**: Width of the receiver's CW filter, centered on the tone frequency (100-1000 Hz). If it is narrower than the Caller Spread, callers furthest from your frequency become weak or inaudible; see "Caller Spread and the Receiver Filter" in the [user guide](docs/user-guide.md)
 - **Receiver filter applies to callers**: When on (the default), callers away from your tone frequency are attenuated by the filter, as on a real radio. When off, the filter shapes only the noise
 - **Master Volume**: Overall audio volume
 - **Mute RX during TX (callers + noise)**: Realism (probably for most people this is more realistic.  yes, there are exceptions.)

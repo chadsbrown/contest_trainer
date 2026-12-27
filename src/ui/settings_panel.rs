@@ -207,7 +207,11 @@ pub fn render_settings_panel(
                 });
 
                 ui.horizontal(|ui| {
-                    ui.label("Filter Width (Hz):");
+                    ui.label("Caller Spread (Hz):").on_hover_text(
+                        "How far callers are spread around your frequency: each one \
+                         is up to half this far above or below it. This is not a \
+                         filter. Receiver Bandwidth, under Audio Settings, is.",
+                    );
                     if ui
                         .add(
                             egui::Slider::new(

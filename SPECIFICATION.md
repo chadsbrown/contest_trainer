@@ -618,7 +618,7 @@ Noise is additive to the mixer's received-audio buffer, ahead of the receiver fi
 | station_probability | f32 | 0.7 | 0.1-1.0 |
 | wpm_min | u8 | 28 | 10-50 |
 | wpm_max | u8 | 36 | 10-50 |
-| frequency_spread_hz | f32 | 300.0 | 100.0-500.0 |
+| frequency_spread_hz | f32 | 300.0 | 100.0-500.0 (labelled "Caller Spread") |
 | amplitude_min | f32 | 0.4 | 0.1-1.0 |
 | amplitude_max | f32 | 1.0 | 0.1-1.0 |
 | agn_request_probability | f32 | 0.1 | 0.0-1.0 |
@@ -1183,7 +1183,7 @@ Defined in `src/ui/theme.rs` and installed once at startup (`theme::install`). T
 1. **User Settings** (default open): Callsign, WPM slider (15-50), Font Size slider (10-24), AGN Message, Show Status Line checkbox, Show Main Field Hints checkbox.
 2. **Contest Settings** (default open): Contest Type combo box.
 3. **Active Contest** (default open): Dynamically rendered from contest's `settings_fields()`, split into Contest and Your Exchange groups.
-4. **Simulation Settings** (default open): Max stations (1-5), Station probability (0.1-1.0), WPM range (10-50), Filter width (100-500 Hz), Signal strength range (0.1-1.0), Caller needs repeat probability (0.0-1.0), Country filter checkbox + same-country probability.
+4. **Simulation Settings** (default open): Max stations (1-5), Station probability (0.1-1.0), WPM range (10-50), Caller spread (100-500 Hz, `frequency_spread_hz`; not a filter, see §6.10), Signal strength range (0.1-1.0), Caller needs repeat probability (0.0-1.0), Country filter checkbox + same-country probability.
 5. **Audio Settings** (default closed): Tone frequency (400-1000 Hz), Noise level (0.0-0.5), Noise bandwidth (100-1000 Hz), Master volume (0.0-1.0), Mute RX checkbox, Mute sidetone checkbox. Sub-sections for Static/QRN (crash rate, crash intensity, pop rate, pop intensity, QRN intensity) and QSB (enable checkbox, fade depth, fade rate).
 
 ### 13.3 Statistics Window
